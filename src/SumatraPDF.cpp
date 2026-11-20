@@ -6973,7 +6973,7 @@ static void CreateLnkShortcut(MainWindow* win) {
     CreateShortcut(fileName, exePath, args, desc, 1);
 }
 
-static TabState* NewTabStateFromTab(WindowTab* tab) {
+TabState* NewTabStateFromTab(WindowTab* tab) {
     if (!tab || !tab->ctrl || len(tab->filePath) == 0) {
         return nullptr;
     }

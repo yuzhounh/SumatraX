@@ -75,7 +75,16 @@ struct TabsCtrl : VirtCtrl {
     struct MigrationEvent {
         TabsCtrl* tabs = nullptr;
         int tabIdx;
-        Point releasePoint;
+        Point windowOrigin;
+        HWND destination = nullptr;
+        int insertionSlot = -1;
+        bool moveSource = false;
+    };
+
+    struct DragOptionsEvent {
+        int tabIdx;
+        bool canMigrate = false;
+        bool collapseSource = false;
     };
 
     struct DraggedEvent {
@@ -88,6 +97,7 @@ struct TabsCtrl : VirtCtrl {
     using SelectionChangedHandler = Func1<SelectionChangedEvent*>;
     using ClosedHandler = Func1<ClosedEvent*>;
     using MigrationHandler = Func1<MigrationEvent*>;
+    using DragOptionsHandler = Func1<DragOptionsEvent*>;
     using DraggedHandler = Func1<DraggedEvent*>;
 
     // host HWND (child of the frame); GetHwnd() also returns this once attached
@@ -100,6 +110,21 @@ struct TabsCtrl : VirtCtrl {
     // vertical shift of tab content (icon, text, ✕) when inTitleBar, to center it on the caption buttons
     int contentDy = 0;
     bool draggingTab = false;
+    bool draggingOutside = false;
+    bool animateTabs = false;
+    bool dragCanMigrate = false;
+    bool collapseSourceOnDrag = false;
+    int dragTabIdx = -1;
+    int dragSlot = -1;
+    int dragX = 0;
+    Point dragStart;
+    HWND dragPreview = nullptr;
+    HBITMAP dragBitmap = nullptr;
+    HWND dragDestination = nullptr;
+    int incomingSlot = -1;
+    int incomingPreviewX = 0;
+    HWND collapsedFrame = nullptr;
+    HRGN savedFrameRegion = nullptr;
     // dx of tab if there's more space available
     int tabDefaultDx = 300;
 
@@ -131,6 +156,7 @@ struct TabsCtrl : VirtCtrl {
     SelectionChangingHandler onSelectionChanging;
     SelectionChangedHandler onSelectionChanged;
     MigrationHandler onTabMigration;
+    DragOptionsHandler onTabDragOptions;
     DraggedHandler onTabDragged;
     Func0 onNewTab;
 
@@ -156,7 +182,11 @@ struct TabsCtrl : VirtCtrl {
     PlatformFont* GetFont() const;
     void SetFont(PlatformFont*);
 
-    int InsertTab(int idx, TabInfo*, bool update = true);
+    enum class InsertMode {
+        Normal,
+        Dragged
+    };
+    int InsertTab(int idx, TabInfo*, bool update = true, InsertMode = InsertMode::Normal);
     TabInfo* GetTab(int idx);
     void SwapTabs(int idx1, int idx2);
 
@@ -184,6 +214,8 @@ struct TabsCtrl : VirtCtrl {
     void SetHighlighted(int idx);
 
     void LayoutTabs();
+    int TabWidthForCount(int, int);
+    void ShowIncomingSlot(int);
     void ScheduleRepaint();
     TabsCtrl::MouseState TabStateFromMousePosition(const Point& p);
     HBITMAP RenderForDragging(int idx);
@@ -193,6 +225,9 @@ struct TabsCtrl : VirtCtrl {
     void UpdateHover(int tabUnderMouse);
     void OnTabMouseDown(TabCtrl*, VirtMouseEvent&);
     void CloseTab(int idx);
+    void UpdateTabDrag(Point);
+    void CancelTabDrag();
+    void FinishExternalDrag(Point);
 
     LRESULT WndProc(HWND, UINT, WPARAM, LPARAM);
 };

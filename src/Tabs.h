@@ -9,7 +9,7 @@ void SaveCurrentWindowTab(MainWindow*);
 void LoadModelIntoTab(WindowTab*);
 
 void CreateTabbar(MainWindow*);
-WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab, bool deferUpdate = false);
+WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab, bool deferUpdate = false, int dropSlot = -1);
 void TabsOnCloseWindow(MainWindow*);
 void TabsOnChangedDoc(MainWindow*);
 void UpdateTabPageText(WindowTab*);

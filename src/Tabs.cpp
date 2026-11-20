@@ -250,83 +250,86 @@ static void CloseWindowIfNoDocuments(MainWindow* win) {
     CloseWindow(win, true, false);
 }
 
-static void MaybeMigrateTab(WindowTab* tab, MainWindow* newWin, Point releasePt) {
-    MainWindow* oldWin = tab->win;
+static bool CanMigrateTab(WindowTab* tab) {
+    return tab && !tab->IsNonDocumentTab() && len(tab->filePath) > 0 &&
+           tab->loadState != WindowTab::LoadState::Loading && !EngineHasUnsavedAnnotations(tab->GetEngine());
+}
 
-    // Home / Favorites tabs stay in their window
-    if (tab->IsNonDocumentTab()) {
-        return;
-    }
-
-    // don't migrate if it's only one document tab and not
-    // dragging over a window
-    int nDocTabs = 0;
-    for (auto& t : oldWin->Tabs()) {
-        if (t->IsNonDocumentTab()) continue;
-        nDocTabs++;
-    }
-    if (nDocTabs == 1 && !newWin) return;
-
-    auto* engine = tab->GetEngine();
-    if (EngineHasUnsavedAnnotations(engine)) {
-        return;
-    }
-
-    RemoveTab(tab);
-
-    if (!newWin) {
-        if (IsZoomed(oldWin->hwndFrame)) {
-            // dragging a tab out of a maximized window: like Chrome, create a
-            // normal (non-maximized) window with the size the source window
-            // would have when restored, positioned at the cursor so it lands
-            // on the new window's tab strip
-            WINDOWPLACEMENT wp{};
-            wp.length = sizeof(wp);
-            GetWindowPlacement(oldWin->hwndFrame, &wp);
-            int dx = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
-            int dy = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
-            int x = releasePt.x - DpiScale(100);
-            int y = releasePt.y - (GetTabbarHeight(oldWin->hwndFrame) / 2);
-            Rect rect = ShiftRectToWorkArea(Rect(x, y, dx, dy), oldWin->hwndFrame, true);
-            newWin = CreateAndShowMainWindow(nullptr, false);
-            if (!newWin) {
-                return;
-            }
-            HwndMoveWindow(newWin->hwndFrame, &rect);
-            ShowMainWindow(newWin, WIN_STATE_NORMAL);
-        } else {
-            newWin = CreateAndShowMainWindow(nullptr);
+static Rect DetachedWindowRect(HWND frame, Point origin) {
+    Rect r = HwndWindowRect(frame);
+    if (IsZoomed(frame)) {
+        WINDOWPLACEMENT placement{sizeof(placement)};
+        if (GetWindowPlacement(frame, &placement)) {
+            r.dx = placement.rcNormalPosition.right - placement.rcNormalPosition.left;
+            r.dy = placement.rcNormalPosition.bottom - placement.rcNormalPosition.top;
         }
+    }
+    return ShiftRectToWorkArea({origin.x, origin.y, r.dx, r.dy}, frame, true);
+}
+
+static void MigrateTab(WindowTab* tab, MainWindow* newWin, const TabsCtrl::MigrationEvent& ev) {
+    MainWindow* oldWin = tab->win;
+    bool createWindow = !newWin;
+    if (createWindow) {
+        Rect bounds = DetachedWindowRect(oldWin->hwndFrame, ev.windowOrigin);
+        if (ev.moveSource) {
+            ShowMainWindow(oldWin, WIN_STATE_NORMAL);
+            HwndMoveWindow(oldWin->hwndFrame, &bounds);
+            return;
+        }
+        int documentCount = 0;
+        for (WindowTab* item : oldWin->Tabs()) {
+            documentCount += !item->IsNonDocumentTab();
+        }
+        if (documentCount < 2) {
+            return;
+        }
+        newWin = CreateAndShowMainWindow(nullptr, false);
         if (!newWin) {
             return;
         }
+        HwndMoveWindow(newWin->hwndFrame, &bounds);
     }
 
-    // TODO: we should be able to just slide the existing tab
-    // into the new window, preserving its controller and
-    // the entire state, but this crashes/renders badly etc.
-    // More work needed. The code that should work but doesn't:
-    // tab->win = newWin;
-    // newWin->currentTabTemp = AddTabToWindow(newWin, tab);
-    // newWin->ctrl = tab->ctrl;
-    // UpdateUiForCurrentTab(newWin);
-    // newWin->showSelection = tab->selectionOnPage != nullptr;
-    // HwndSetFocus(newWin->hwndFrame);
-    // newWin->RedrawAll(true);
-    // TabsOnChangedDoc(newWin);
+    TabState* state = NewTabStateFromTab(tab);
+    defer {
+        DeleteTabState(state);
+    };
+    WindowTab* previousTab = newWin->CurrentTab();
+    SaveCurrentWindowTab(newWin);
     WindowTab* newTab = new WindowTab(newWin);
     newTab->SetFilePath(tab->filePath);
     newTab->SetDisplayName(tab->displayName);
-    newWin->currentTabTemp = AddTabToWindow(newWin, newTab);
+    newTab->tabColor = tab->tabColor;
+    newWin->currentTabTemp = AddTabToWindow(newWin, newTab, false, ev.insertionSlot);
     newWin->ctrl = nullptr;
     LoadArgs args(tab->filePath, newWin);
     args.SetDisplayName(tab->displayName);
     args.forceReuse = true;
     args.noSavePrefs = true;
-    LoadDocument(&args);
-    delete tab;
-
-    CloseWindowIfNoDocuments(oldWin);
+    args.noPlaceWindow = true;
+    args.tabState = state;
+    args.targetTab = newTab;
+    MainWindow* loaded = LoadDocument(&args);
+    if (FindMainWindowByTab(newTab) != newWin || !IsMainWindowValidAndNotClosing(newWin)) {
+        return;
+    }
+    if (loaded != newWin || !newTab->ctrl) {
+        RemoveTab(newTab);
+        delete newTab;
+        if (createWindow) {
+            CloseWindowIfNoDocuments(newWin);
+        } else if (IsMainWindowValidAndNotClosing(newWin) && FindMainWindowByTab(previousTab) == newWin) {
+            TabsSelect(newWin, newWin->GetTabIdx(previousTab));
+        }
+        return;
+    }
+    // Document loading can pump messages, so recheck the source before removing it.
+    if (FindMainWindowByTab(tab) == oldWin && IsMainWindowValidAndNotClosing(oldWin)) {
+        RemoveTab(tab);
+        delete tab;
+        CloseWindowIfNoDocuments(oldWin);
+    }
 }
 
 // Selects the given tab (0-based index)
@@ -657,18 +660,22 @@ static void MainWindowTabSelectionChanged(MainWindow* win, TabsCtrl::SelectionCh
     LoadModelIntoTab(tab);
 }
 
+static void MainWindowTabDragOptions(MainWindow* win, TabsCtrl::DragOptionsEvent* ev) {
+    WindowTab* tab = win->GetTab(ev->tabIdx);
+    ev->canMigrate = CanMigrateTab(tab);
+    ev->collapseSource = ev->canMigrate && win->TabCount() == 1;
+}
+
 static void MainWindowTabMigration(MainWindow* win, TabsCtrl::MigrationEvent* ev) {
     WindowTab* tab = win->GetTab(ev->tabIdx);
-    MainWindow* releaseWnd = nullptr;
-    HWND hwnd = HwndWindowFromPoint(ev->releasePoint);
-    if (hwnd != nullptr) {
-        releaseWnd = FindMainWindowByHwnd(hwnd);
+    if (!CanMigrateTab(tab)) {
+        return;
     }
-    if (releaseWnd == win) {
-        // don't re-add to the same window
-        releaseWnd = nullptr;
+    MainWindow* dest = ev->destination ? FindMainWindowByHwnd(ev->destination) : nullptr;
+    if (ev->destination && (!IsMainWindowValidAndNotClosing(dest) || dest == win)) {
+        return;
     }
-    MaybeMigrateTab(tab, releaseWnd, ev->releasePoint);
+    MigrateTab(tab, dest, *ev);
 }
 
 // "+" in the tab bar: select the Home tab, appending one if there is none
@@ -715,6 +722,7 @@ void CreateTabbar(MainWindow* win) {
     tabsCtrl->onSelectionChanged = MkFunc1(MainWindowTabSelectionChanged, win);
     tabsCtrl->onContextMenu = MkFunc1(TabsContextMenu, tabsCtrl);
     tabsCtrl->onTabMigration = MkFunc1(MainWindowTabMigration, win);
+    tabsCtrl->onTabDragOptions = MkFunc1(MainWindowTabDragOptions, win);
     tabsCtrl->onNewTab = MkFunc0(OpenHomeTab, win);
     tabsCtrl->Create(args);
     win->tabsCtrl = tabsCtrl;
@@ -839,7 +847,7 @@ void GoToHomeTab(MainWindow* win) {
     LoadModelIntoTab(homeTab);
 }
 
-WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab, bool deferUpdate) {
+WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab, bool deferUpdate, int dropSlot) {
     ReportIf(!win);
     if (!win) {
         return nullptr;
@@ -870,7 +878,12 @@ WindowTab* AddTabToWindow(MainWindow* win, WindowTab* tab, bool deferUpdate) {
     // a failed load can arrive in a tab created for it (ShowLoadErrorInTab)
     newTab->isError = tab->loadState == WindowTab::LoadState::Error;
 
-    int insertedIdx = tabs->InsertTab(idx, newTab, !deferUpdate);
+    auto mode = TabsCtrl::InsertMode::Normal;
+    if (dropSlot >= 0) {
+        idx = std::clamp(dropSlot, createHomeTab ? 1 : 0, idx);
+        mode = TabsCtrl::InsertMode::Dragged;
+    }
+    int insertedIdx = tabs->InsertTab(idx, newTab, !deferUpdate, mode);
     ReportIf(insertedIdx == -1);
     if (!deferUpdate) {
         tabs->SetSelected(insertedIdx);

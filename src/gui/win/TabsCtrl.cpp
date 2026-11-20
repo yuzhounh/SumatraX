@@ -3,6 +3,7 @@
 
 #include "base/Base.h"
 #include <cmath>
+#include <utility>
 #include "base/Win.h"
 #include "base/Pixmap.h"
 #include "gui/Dpi.h"
@@ -138,6 +139,8 @@ constexpr int kTabCardMarginYDip = ChromeStyle::tabTop;
 constexpr int kTabInactiveCloseDip = 84;
 constexpr int kTabContentPadDip = 8;
 constexpr int kTabCloseEdgeDip = 4;
+constexpr UINT_PTR kTabAnimationTimer = 1;
+constexpr int kTabAnimationMs = 200;
 
 struct TabVisualGeometry {
     Rect card;
@@ -155,6 +158,10 @@ struct TabCtrl : VirtCtrl {
     Size idealSize;
     // the ✕ glyph itself, inside the close button's larger hit area
     Rect rClose;
+    int targetX = 0;
+    int animationFromX = 0;
+    ULONGLONG animationStart = 0;
+    bool positioned = false;
 
     TabCtrl();
     ~TabCtrl() override = default;
@@ -168,6 +175,8 @@ struct TabCtrl : VirtCtrl {
 
     Size GetIdealSize() override;
     void SetBounds(Rect) override;
+    void MoveTo(Rect, bool animate);
+    bool Animate(ULONGLONG now);
     void Paint(VirtPaintCtx&) override;
     void OnMouseDown(VirtMouseEvent*);
     void OnMouseUp(VirtMouseEvent*);
@@ -628,7 +637,9 @@ TabsCtrl::~TabsCtrl() {
 }
 
 void TabsCtrl::Destroy() {
+    CancelTabDrag();
     if (hwnd) {
+        KillTimer(hwnd, kTabAnimationTimer);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         HwndDestroyWindowSafe(&hwnd);
     }
@@ -689,6 +700,14 @@ bool TabsCtrl::IsVisible() const {
 // the tab wnds are rebuilt whenever the tab list changes: there are few of them
 // and it keeps the tree and the list impossible to get out of step
 void TabsCtrl::RebuildTabCtrls() {
+    // The tab data may already have changed; do not lay out the old controls.
+    draggingTab = false;
+    CancelTabDrag();
+    incomingSlot = -1;
+    animateTabs = false;
+    if (hwnd) {
+        KillTimer(hwnd, kTabAnimationTimer);
+    }
     RemoveAllChildren(true);
     VecReset(tabCtrls);
     newTabBtn = nullptr;
@@ -713,7 +732,23 @@ int TabsCtrl::ContentDy() const {
 
 // width reserved after the last tab for the separator + "+"
 int TabsCtrl::NewTabBtnDx() {
-    return newTabBtn ? DpiScale(40) : 0;
+    return newTabBtn ? DpiScaleByDpi(DpiGetForHwnd(hwnd), 40) : 0;
+}
+
+int TabsCtrl::TabWidthForCount(int width, int count) {
+    int maxWidth = std::max(1, (width - 5 - NewTabBtnDx()) / std::max(1, count));
+    int preferred = tabWidthFrozen && frozenTabDx > 0 ? frozenTabDx : tabDefaultDx;
+    return std::min(preferred, maxWidth);
+}
+
+void TabsCtrl::ShowIncomingSlot(int slot) {
+    if (incomingSlot == slot) {
+        return;
+    }
+    incomingSlot = slot;
+    animateTabs = true;
+    LayoutTabs();
+    ScheduleRepaint();
 }
 
 // Calculates the size of a tab and lays the children out.
@@ -730,13 +765,8 @@ void TabsCtrl::LayoutTabs() {
         // (issue #5861). The parent hides the control when there are no tabs.
         return;
     }
-    int dx;
-    if (tabWidthFrozen && frozenTabDx > 0) {
-        dx = frozenTabDx;
-    } else {
-        auto maxDx = (rect.dx - 5 - NewTabBtnDx()) / nTabs;
-        dx = std::min(tabDefaultDx, maxDx);
-    }
+    int slots = nTabs - (draggingOutside ? 1 : 0) + (incomingSlot >= 0 ? 1 : 0);
+    int dx = TabWidthForCount(rect.dx, slots);
     tabSize = {dx, dy};
     if (IsRunningOnWine()) {
         logf("TabsCtrl::LayoutTabs: hwnd=%p client=(%d,%d) tabSize=(%d,%d) nTabs=%d\n", hwnd, rect.dx, rect.dy,
@@ -750,7 +780,7 @@ void TabsCtrl::LayoutTabs() {
     // pack tabs left-to-right (LTR) or right-aligned with reversed order (RTL)
     bool isRtl = IsTabsRtl(hwnd);
     int btnDx = NewTabBtnDx();
-    int totalW = nTabs * tabSize.dx + btnDx;
+    int totalW = slots * tabSize.dx + btnDx;
     int x = 0;
     if (isRtl && totalW < rect.dx) {
         x = rect.dx - totalW;
@@ -765,9 +795,31 @@ void TabsCtrl::LayoutTabs() {
     for (int i = 0; i < nTabs; i++) {
         int idx = isRtl ? (nTabs - 1 - i) : i;
         TabCtrl* t = tabCtrls[idx];
+        if (draggingOutside && idx == dragTabIdx) {
+            continue;
+        }
+        if (incomingSlot >= 0 && i == (isRtl ? nTabs - incomingSlot : incomingSlot)) {
+            x += tabSize.dx;
+        }
         Rect r = {x, 0, tabSize.dx, tabSize.dy};
+        if (draggingTab && !draggingOutside && dragTabIdx >= 0) {
+            int slot = idx;
+            if (idx == dragTabIdx) {
+                r.x = dragX;
+            } else {
+                if (dragTabIdx < dragSlot && idx > dragTabIdx && idx <= dragSlot) {
+                    slot--;
+                } else if (dragTabIdx > dragSlot && idx >= dragSlot && idx < dragTabIdx) {
+                    slot++;
+                }
+                r.x += (isRtl ? -1 : 1) * (slot - idx) * tabSize.dx;
+            }
+        }
         // absolute client coords; TabCtrl::SetBounds rebases via parent origin
-        t->SetBounds({rect.x + r.x, rect.y + r.y, r.dx, r.dy});
+        t->MoveTo({rect.x + r.x, rect.y + r.y, r.dx, r.dy}, animateTabs && idx != dragTabIdx);
+        x += tabSize.dx;
+    }
+    if (incomingSlot == nTabs && !isRtl) {
         x += tabSize.dx;
     }
     if (!isRtl && newTabBtn) {
@@ -907,6 +959,7 @@ HBITMAP TabsCtrl::RenderForDragging(int idx) {
 
 // must be called after LayoutTabs()
 static void TabsCtrlUpdateAfterChangingTabsCount(TabsCtrl* tabs) {
+    tabs->CancelTabDrag();
     HWND hwnd = tabs->hwnd;
     if (hwnd && GetCapture() == hwnd) {
         ReleaseCapture();
@@ -919,10 +972,6 @@ static void TabsCtrlUpdateAfterChangingTabsCount(TabsCtrl* tabs) {
     int tabUnderMouse = tabState.tabIdx;
     tabs->UpdateHover(tabUnderMouse);
     tabs->tabHighlightedClose = overClose ? tabUnderMouse : -1;
-    if (tabs->draggingTab) {
-        tabs->draggingTab = false;
-        ImageList_EndDrag();
-    }
 }
 
 static void TriggerSelectionChanged(TabsCtrl* tabs) {
@@ -944,17 +993,6 @@ static bool TriggerSelectionChanging(TabsCtrl* tabs) {
     TabsCtrl::SelectionChangingEvent ev;
     tabs->onSelectionChanging.Call(&ev);
     return ev.preventChanging;
-}
-
-static void TriggerTabMigration(TabsCtrl* tabs, int tabIdx, Point p) {
-    if (!tabs->onTabMigration.IsValid()) {
-        return;
-    }
-    TabsCtrl::MigrationEvent ev;
-    ev.tabs = tabs;
-    ev.tabIdx = tabIdx;
-    ev.releasePoint = p;
-    tabs->onTabMigration.Call(&ev);
 }
 
 static void TriggerTabClosed(TabsCtrl* tabs, int tabIdx) {
@@ -997,10 +1035,12 @@ static void UpdateAfterDrag(TabsCtrl* tabsCtrl, int tabIdxFrom, int tabIdxTo) {
         tabIdxTo -= 1;
     }
     VecInsertAt(tabs, tabIdxTo, moved);
-    tabsCtrl->RebuildTabCtrls();
+    TabCtrl* movedCtrl = tabsCtrl->tabCtrls[tabIdxFrom];
+    VecRemoveAt(tabsCtrl->tabCtrls, tabIdxFrom);
+    VecInsertAt(tabsCtrl->tabCtrls, tabIdxTo, movedCtrl);
     tabsCtrl->SetSelected(tabIdxTo);
     tabsCtrl->LayoutTabs();
-    TabsCtrlUpdateAfterChangingTabsCount(tabsCtrl);
+    tabsCtrl->UpdateHover(tabIdxTo);
 }
 
 // clicking a tab selects it (and arms a possible drag)
@@ -1025,6 +1065,15 @@ void TabsCtrl::OnTabMouseDown(TabCtrl* tab, VirtMouseEvent& ev) {
     Rect r = tab->BoundsInWindow();
     grabLocation.x = ev.ptWindow.x - r.x;
     grabLocation.y = ev.ptWindow.y - r.y;
+    dragStart = ev.ptWindow;
+    dragTabIdx = idx;
+    dragSlot = idx;
+    DragOptionsEvent options{idx};
+    if (onTabDragOptions.IsValid()) {
+        onTabDragOptions.Call(&options);
+    }
+    dragCanMigrate = options.canMigrate;
+    collapseSourceOnDrag = options.collapseSource;
     SetCapture(hwnd);
 }
 
@@ -1045,11 +1094,302 @@ void TabsCtrl::CloseTab(int idx) {
     tabBeingClosed = -1;
 }
 
-static bool CanDragTab(TabInfo* tab) {
-    if (tab->isPinned) {
+void TabCtrl::MoveTo(Rect r, bool animate) {
+    if (!positioned || !animate || bounds.dy != r.dy) {
+        positioned = true;
+        animationStart = 0;
+        targetX = r.x;
+        SetBounds(r);
+        return;
+    }
+    if (targetX != r.x) {
+        animationFromX = bounds.x;
+        targetX = r.x;
+        animationStart = GetTickCount64();
+        SetTimer(tabsCtrl->hwnd, kTabAnimationTimer, 15, nullptr);
+    }
+    if (bounds.dx != r.dx) {
+        r.x = bounds.x;
+        SetBounds(r);
+    }
+}
+
+bool TabCtrl::Animate(ULONGLONG now) {
+    if (!animationStart) {
         return false;
     }
-    return true;
+    double progress = std::min(1.0, double(now - animationStart) / kTabAnimationMs);
+    double remaining = 1.0 - progress;
+    Rect r = bounds;
+    r.x = targetX + (int)std::lround((animationFromX - targetX) * remaining * remaining * remaining);
+    SetBounds(r);
+    if (progress >= 1.0) {
+        animationStart = 0;
+    }
+    return animationStart != 0;
+}
+
+static LRESULT CALLBACK DragPreviewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST) {
+        return HTTRANSPARENT;
+    }
+    if (msg == WM_NCCREATE) {
+        auto* create = (CREATESTRUCTW*)lp;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)create->lpCreateParams);
+    }
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(hwnd, &paint);
+        auto bitmap = (HBITMAP)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        BITMAP size{};
+        if (GetObjectW(bitmap, sizeof(size), &size)) {
+            HDC buffer = CreateCompatibleDC(dc);
+            auto previous = SelectObject(buffer, bitmap);
+            Rect r = HwndClientRect(hwnd);
+            SetStretchBltMode(dc, HALFTONE);
+            StretchBlt(dc, 0, 0, r.dx, r.dy, buffer, 0, 0, size.bmWidth, size.bmHeight, SRCCOPY);
+            SelectObject(buffer, previous);
+            DeleteDC(buffer);
+        }
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static HWND CreateDragPreview(HBITMAP bitmap) {
+    const WCHAR* name = L"SumatraTabDragPreview";
+    static ATOM atom = 0;
+    if (!atom) {
+        WNDCLASSW wc{};
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = DragPreviewProc;
+        wc.hInstance = GetInstance();
+        wc.lpszClassName = name;
+        atom = RegisterClassW(&wc);
+    }
+    if (!atom) {
+        return nullptr;
+    }
+    DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    HWND preview = CreateWindowExW(exStyle, name, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, GetInstance(), bitmap);
+    if (preview) {
+        SetLayeredWindowAttributes(preview, 0, 245, LWA_ALPHA);
+    }
+    return preview;
+}
+
+static TabsCtrl* DragStrip(HWND strip) {
+    if (!strip || GetWindowThreadProcessId(strip, nullptr) != GetCurrentThreadId()) {
+        return nullptr;
+    }
+    WCHAR name[64];
+    if (!GetClassNameW(strip, name, dimof(name)) || wcscmp(name, kTabsCtrlClassName.s) != 0) {
+        return nullptr;
+    }
+    return (TabsCtrl*)GetWindowLongPtrW(strip, GWLP_USERDATA);
+}
+
+static TabsCtrl* DragStripAt(Point screen, HWND source) {
+    POINT p{screen.x, screen.y};
+    HWND frame = GetAncestor(WindowFromPoint(p), GA_ROOT);
+    if (!frame || GetWindowThreadProcessId(frame, nullptr) != GetCurrentThreadId()) {
+        return nullptr;
+    }
+    HWND strip = FindWindowExW(frame, nullptr, kTabsCtrlClassName.s, nullptr);
+    if (!strip || strip == source || !IsWindowVisible(strip)) {
+        return nullptr;
+    }
+    TabsCtrl* tabs = DragStrip(strip);
+    if (!tabs || !tabs->onTabMigration.IsValid() ||
+        !HwndClientRect(strip).Contains(HwndScreenToClient(strip, screen))) {
+        return nullptr;
+    }
+    return tabs;
+}
+
+static void CollapseDragFrame(TabsCtrl* tabs) {
+    HWND frame = GetAncestor(tabs->hwnd, GA_ROOT);
+    HRGN original = CreateRectRgn(0, 0, 0, 0);
+    if (original && GetWindowRgn(frame, original) == ERROR) {
+        DeleteObject(original);
+        original = nullptr;
+    }
+    HRGN empty = CreateRectRgn(0, 0, 0, 0);
+    // An empty region removes the frame from hit testing while the tab HWND keeps capture.
+    if (!empty || !SetWindowRgn(frame, empty, TRUE)) {
+        DeleteObject(empty);
+        DeleteObject(original);
+        return;
+    }
+    tabs->collapsedFrame = frame;
+    tabs->savedFrameRegion = original;
+}
+
+static void RestoreDragFrame(HWND frame, HRGN region) {
+    if (frame && IsWindow(frame) && SetWindowRgn(frame, region, TRUE)) {
+        return;
+    }
+    if (region) {
+        DeleteObject(region);
+    }
+}
+
+static void ClearDragPreview(TabsCtrl* tabs) {
+    if (tabs->dragPreview) {
+        HwndDestroyWindowSafe(&tabs->dragPreview);
+    }
+    if (tabs->dragBitmap) {
+        DeleteObject(tabs->dragBitmap);
+        tabs->dragBitmap = nullptr;
+    }
+}
+
+static int FirstUnpinnedTab(TabsCtrl* tabs) {
+    int first = 0;
+    while (first < tabs->TabCount() && tabs->GetTab(first)->isPinned) {
+        first++;
+    }
+    return first;
+}
+
+static Rect PreviewSlot(TabsCtrl* tabs, Point screen, Size tab, Point grab) {
+    Rect bounds = HwndClientRect(tabs->hwnd);
+    int count = tabs->TabCount();
+    int width = tabs->TabWidthForCount(bounds.dx, count + 1);
+    int anchor = MulDiv(grab.x, width, std::max(1, tab.dx));
+    bool rtl = IsTabsRtl(tabs->hwnd);
+    int origin = rtl ? std::max(0, bounds.dx - width * (count + 1)) : 0;
+    Point local = HwndScreenToClient(tabs->hwnd, screen);
+    int left = std::clamp(local.x - anchor, origin, origin + count * width);
+    int slot = (left - origin + width / 2) / width;
+    int first = FirstUnpinnedTab(tabs);
+    slot = std::clamp(rtl ? count - slot : slot, first, count);
+    int limit = origin + (rtl ? count - first : count) * width;
+    int start = origin + (rtl ? 0 : first * width);
+    tabs->incomingPreviewX = std::clamp(left, start, limit);
+    tabs->ShowIncomingSlot(slot);
+    Point preview = HwndClientToScreen(tabs->hwnd, {tabs->incomingPreviewX, 0});
+    return {preview.x, preview.y, width, bounds.dy};
+}
+
+void TabsCtrl::CancelTabDrag() {
+    bool wasDragging = draggingTab;
+    HWND destination = dragDestination;
+    dragDestination = nullptr;
+    if (TabsCtrl* target = DragStrip(destination)) {
+        target->ShowIncomingSlot(-1);
+    }
+    ClearDragPreview(this);
+    draggingOutside = false;
+    draggingTab = false;
+    dragTabIdx = -1;
+    dragSlot = -1;
+    HWND frame = std::exchange(collapsedFrame, nullptr);
+    HRGN region = std::exchange(savedFrameRegion, nullptr);
+    RestoreDragFrame(frame, region);
+    for (auto* t : tabCtrls) {
+        t->SetIsVisible(true);
+    }
+    if (hwnd && GetCapture() == hwnd) {
+        ReleaseCapture();
+    }
+    if (wasDragging && hwnd && vroot) {
+        LayoutTabs();
+        ScheduleRepaint();
+    }
+}
+
+void TabsCtrl::UpdateTabDrag(Point p) {
+    if (!IsValidIdx(dragTabIdx)) {
+        CancelTabDrag();
+        return;
+    }
+    Rect strip = HwndClientRect(hwnd);
+    int detachMargin = DpiScale(15);
+    bool outside = dragCanMigrate && (collapseSourceOnDrag || p.y < -detachMargin || p.y > strip.dy + detachMargin ||
+                                      p.x < 0 || p.x >= strip.dx);
+    bool changed = outside != draggingOutside;
+    draggingOutside = outside;
+    TabCtrl* dragged = TabCtrlAt(dragTabIdx);
+    Point screen = HwndClientToScreen(hwnd, p);
+    TabsCtrl* target = nullptr;
+    if (outside) {
+        if (changed) {
+            dragBitmap = RenderForDragging(dragTabIdx);
+            if (dragBitmap) {
+                dragPreview = CreateDragPreview(dragBitmap);
+            }
+            if (collapseSourceOnDrag && dragPreview) {
+                CollapseDragFrame(this);
+            }
+        }
+        target = DragStripAt(screen, hwnd);
+    } else if (changed) {
+        ClearDragPreview(this);
+    }
+    HWND destination = target ? target->hwnd : nullptr;
+    if (destination != dragDestination) {
+        if (TabsCtrl* previous = DragStrip(dragDestination)) {
+            previous->ShowIncomingSlot(-1);
+        }
+        dragDestination = destination;
+    }
+    dragged->SetIsVisible(!outside);
+    if (outside) {
+        Rect original = dragged->BoundsInWindow();
+        Rect preview{screen.x - grabLocation.x, screen.y - grabLocation.y, original.dx, original.dy};
+        if (target) {
+            preview = PreviewSlot(target, screen, {original.dx, original.dy}, grabLocation);
+        }
+        if (dragPreview) {
+            SetWindowPos(dragPreview, HWND_TOPMOST, preview.x, preview.y, preview.dx, preview.dy,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        if (changed) {
+            LayoutTabs();
+            ScheduleRepaint();
+        }
+        return;
+    }
+    bool rtl = IsTabsRtl(hwnd);
+    int first = FirstUnpinnedTab(this);
+    int origin = rtl ? strip.dx - TabCount() * tabSize.dx : 0;
+    int minX = origin + (rtl ? 0 : first * tabSize.dx);
+    int maxX = origin + (TabCount() - 1 - (rtl ? first : 0)) * tabSize.dx;
+    dragX = std::clamp(p.x - grabLocation.x, minX, maxX);
+    int slot = (dragX - origin + tabSize.dx / 2) / std::max(1, tabSize.dx);
+    dragSlot = std::clamp(rtl ? TabCount() - 1 - slot : slot, first, TabCount() - 1);
+    LayoutTabs();
+    ScheduleRepaint();
+}
+
+void TabsCtrl::FinishExternalDrag(Point screen) {
+    MigrationEvent ev{};
+    ev.tabs = this;
+    ev.tabIdx = dragTabIdx;
+    ev.moveSource = collapseSourceOnDrag;
+    Rect frameRect = HwndWindowRect(GetAncestor(hwnd, GA_ROOT));
+    Point tabOrigin = HwndClientToScreen(hwnd, {});
+    Rect tabRect = TabCtrlAt(dragTabIdx)->BoundsInWindow();
+    ev.windowOrigin = {screen.x - grabLocation.x - (tabOrigin.x + tabRect.x - frameRect.x),
+                       screen.y - grabLocation.y - (tabOrigin.y + tabRect.y - frameRect.y)};
+    if (TabsCtrl* target = DragStrip(dragDestination)) {
+        ev.destination = GetAncestor(target->hwnd, GA_ROOT);
+        ev.insertionSlot = target->incomingSlot;
+    }
+    HWND destination = std::exchange(dragDestination, nullptr);
+    HWND frame = std::exchange(collapsedFrame, nullptr);
+    HRGN region = std::exchange(savedFrameRegion, nullptr);
+    auto notify = onTabMigration;
+    CancelTabDrag();
+    if (notify.IsValid()) {
+        notify.Call(&ev);
+    }
+    RestoreDragFrame(frame, region);
+    if (TabsCtrl* target = DragStrip(destination)) {
+        target->ShowIncomingSlot(-1);
+    }
 }
 
 void TabsCtrl::Paint(VirtPaintCtx&) {
@@ -1058,7 +1398,7 @@ void TabsCtrl::Paint(VirtPaintCtx&) {
 
 void TabsCtrl::PaintChildren(VirtPaintCtx& ctx) {
     Point origin{ctx.content.x, ctx.content.y};
-    TabCtrl* top = TabCtrlAt(selectedIdx);
+    TabCtrl* top = TabCtrlAt(draggingTab ? dragTabIdx : selectedIdx);
     for (auto* t : tabCtrls) {
         if (t != top) {
             t->PaintTree(ctx.gfx, origin, ctx.clip);
@@ -1073,6 +1413,7 @@ void TabsCtrl::PaintChildren(VirtPaintCtx& ctx) {
 }
 
 LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    DpiSetFromHwnd(hwnd);
     if (msg == WM_MOUSEACTIVATE) {
         HWND frame = GetAncestor(hwnd, GA_ROOT);
         if (frame && GetForegroundWindow() == frame) {
@@ -1099,25 +1440,51 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     if (draggingTab && msg == WM_MOUSEMOVE) {
-        Point p = HwndMapWindowPoint(hwnd, nullptr, mousePos);
-        ImageList_DragMove(p.x, p.y);
+        UpdateTabDrag(mousePos);
         return 0;
     }
 
     // Check if mouse has moved beyond system drag threshold
     bool beyondDragThreshold = false;
     if (msg == WM_MOUSEMOVE && GetCapture() == hwnd && !draggingTab) {
-        TabCtrl* hlCtrl = TabCtrlAt(tabHighlighted);
+        TabCtrl* hlCtrl = TabCtrlAt(dragTabIdx);
         if (hlCtrl) {
             int cxDrag = GetSystemMetrics(SM_CXDRAG);
             int cyDrag = GetSystemMetrics(SM_CYDRAG);
-            Rect r = hlCtrl->BoundsInWindow();
-            beyondDragThreshold =
-                (abs(mousePos.x - grabLocation.x - r.x) > cxDrag) || (abs(mousePos.y - grabLocation.y - r.y) > cyDrag);
+            beyondDragThreshold = (abs(mousePos.x - dragStart.x) > cxDrag) || (abs(mousePos.y - dragStart.y) > cyDrag);
         }
     }
 
     switch (msg) {
+        case WM_TIMER: {
+            if (wp != kTabAnimationTimer) {
+                break;
+            }
+            if (draggingTab && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) {
+                CancelTabDrag();
+            }
+            bool pending = false;
+            ULONGLONG now = GetTickCount64();
+            for (auto* t : tabCtrls) {
+                pending = t->Animate(now) || pending;
+            }
+            if (!pending && !draggingTab) {
+                KillTimer(hwnd, kTabAnimationTimer);
+                animateTabs = false;
+            }
+            ScheduleRepaint();
+            return 0;
+        }
+        case WM_CANCELMODE:
+        case WM_CAPTURECHANGED:
+            CancelTabDrag();
+            return 0;
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) {
+                CancelTabDrag();
+                return 0;
+            }
+            break;
         case WM_NCHITTEST: {
             // parts that are HTTRANSPARENT are used to move the window
             if (!inTitleBar || hwnd == GetCapture()) {
@@ -1155,27 +1522,14 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEMOVE: {
             TrackMouseLeave(hwnd);
             bool isDragging = (GetCapture() == hwnd);
-            int hl = tabHighlighted;
             if (isDragging && beyondDragThreshold) {
-                if (hl < 0) {
-                    return 0;
-                }
-                // move the tab out: draw it as a image and drag around the screen
                 draggingTab = true;
-                TabCtrl* hlCtrl = TabCtrlAt(hl);
-                HBITMAP hbmp = RenderForDragging(hl);
-                if (!hbmp || !hlCtrl) {
-                    logf("TabsCtrl::WndProc: RenderForDragging failed for tab %d\n", hl);
-                    return 0;
+                animateTabs = true;
+                if (vroot) {
+                    vroot->HideTooltip();
                 }
-                Rect r = hlCtrl->BoundsInWindow();
-                HIMAGELIST himl = ImageList_Create(r.dx, r.dy, 0, 1, 0);
-                ImageList_Add(himl, hbmp, nullptr);
-                ImageList_BeginDrag(himl, 0, grabLocation.x, grabLocation.y);
-                DeleteObject(hbmp);
-                DeleteObject(himl);
-                Point p = HwndMapWindowPoint(hwnd, nullptr, mousePos);
-                ImageList_DragEnter(nullptr, p.x, p.y);
+                SetTimer(hwnd, kTabAnimationTimer, 15, nullptr);
+                UpdateTabDrag(mousePos);
                 return 0;
             }
 
@@ -1184,23 +1538,13 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 vroot->OnMessage(msg, wp, lp, res);
             }
 
-            if (hl != tabUnderMouse) {
-                // note: hl == -1 possible repro: we start drag, a file gets loaded via DDE etc.
-                // which re-layouts tabs and mouse is no longer over a tab
-                if (isDragging && hl != -1 && tabUnderMouse != -1) {
-                    // send notification if the highlighted tab is dragged over another
-                    if (!CanDragTab(GetTab(tabUnderMouse))) {
-                        TriggerTabDragged(this, hl, tabUnderMouse);
-                        UpdateAfterDrag(this, hl, tabUnderMouse);
-                        return 0;
-                    }
-                }
+            if (tabHighlighted != tabUnderMouse) {
                 UpdateHover(tabUnderMouse);
                 return 0;
             }
             int xHl = -1;
             if (overClose && !isDragging) {
-                xHl = hl;
+                xHl = tabHighlighted;
             }
             if (tabHighlightedClose != xHl) {
                 tabHighlightedClose = xHl;
@@ -1221,6 +1565,36 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_LBUTTONUP: {
+            if (draggingTab) {
+                if (dragDestination && !DragStrip(dragDestination)) {
+                    CancelTabDrag();
+                    return 0;
+                }
+                UpdateTabDrag(mousePos);
+                int from = dragTabIdx;
+                int slot = dragSlot;
+                bool outside = draggingOutside;
+                if (outside) {
+                    FinishExternalDrag(HwndClientToScreen(hwnd, mousePos));
+                    return 0;
+                }
+                draggingTab = false;
+                dragTabIdx = -1;
+                dragSlot = -1;
+                // Commit without rebuilding the controls, so their visual positions survive the drop.
+                if (slot != from) {
+                    int insertion = slot > from ? slot + 1 : slot;
+                    TriggerTabDragged(this, from, insertion);
+                    UpdateAfterDrag(this, from, insertion);
+                } else {
+                    LayoutTabs();
+                }
+                if (GetCapture() == hwnd) {
+                    ReleaseCapture();
+                }
+                ScheduleRepaint();
+                return 0;
+            }
             bool isDragging = (GetCapture() == hwnd);
             if (isDragging) {
                 ReleaseCapture();
@@ -1237,35 +1611,10 @@ LRESULT TabsCtrl::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // update the hover state
             UpdateHover(tabUnderMouse);
 
-            if (!draggingTab) {
-                LRESULT res = 0;
-                if (vroot) {
-                    vroot->OnMessage(msg, wp, lp, res);
-                }
-                return 0;
+            LRESULT res = 0;
+            if (vroot) {
+                vroot->OnMessage(msg, wp, lp, res);
             }
-            draggingTab = false;
-            ImageList_EndDrag();
-            int selectedTab = selectedIdx;
-            if (tabUnderMouse < 0) {
-                // migrate to new/different window
-                Point scPoint = HwndClientToScreen(hwnd, mousePos);
-                TriggerTabMigration(this, selectedTab, scPoint);
-                return 0;
-            }
-            int dstIdx = tabUnderMouse;
-            if (tabState.inRightHalf) {
-                dstIdx++;
-            }
-            if (dstIdx == selectedTab) {
-                return 0;
-            }
-            if ((dstIdx < TabCount()) && GetTab(dstIdx)->isPinned) {
-                return 0;
-            }
-            TriggerTabDragged(this, selectedTab, dstIdx);
-            UpdateAfterDrag(this, selectedTab, dstIdx);
-            ScheduleRepaint();
             return 0;
         }
 
@@ -1377,10 +1726,21 @@ Size TabsCtrl::GetIdealSize() {
 }
 
 // takes ownership of tab
-int TabsCtrl::InsertTab(int idx, TabInfo* tab, bool update) {
+int TabsCtrl::InsertTab(int idx, TabInfo* tab, bool update, InsertMode mode) {
     ReportIf(idx < 0);
     VecInsertAt(tabs, idx, tab);
-    RebuildTabCtrls();
+    if (mode == InsertMode::Dragged && incomingSlot == idx) {
+        incomingSlot = -1;
+        auto* ctrl = new TabCtrl();
+        ctrl->tabsCtrl = this;
+        ctrl->ti = tab;
+        VecInsertAt(tabCtrls, idx, ctrl);
+        AddChild(ctrl);
+        ctrl->MoveTo({incomingPreviewX, 0, tabSize.dx, tabSize.dy}, false);
+        animateTabs = true;
+    } else {
+        RebuildTabCtrls();
+    }
     if (update) {
         // LayoutTabs() must be before SetSelected() because SetSelected()
         // triggers sync repaint which paints tab texts in wrong positions
@@ -1511,6 +1871,13 @@ int TabsCtrl::SetSelected(int idx) {
     ReportIf(idx < 0 || idx >= nTabs);
     int prevSelectedIdx = selectedIdx;
     selectedIdx = idx;
+    // Hit-testing must use the same topmost tab as painting during the drop animation.
+    VirtCtrl* top = TabCtrlAt(idx);
+    int childIdx = VecFind(children, top);
+    if (childIdx >= 0) {
+        VecRemoveAt(children, childIdx);
+        VecAppend(children, top);
+    }
     UpdateHover(tabHighlighted);
     HwndRepaintNow(hwnd);
     return prevSelectedIdx;
