@@ -41,23 +41,27 @@ async function check(tabDip: number, count = 3): Promise<void> {
     const dpi = /frame=(\d+)/.exec(String(dpiState));
     if (!dpi) throw new Error("window DPI unavailable");
     const scale = Number(dpi[1]) / 96;
-    const width = Math.min(Math.round(tabDip * scale), Math.floor((rc.right - 5 - Math.round(40 * scale)) / count));
+    const origin = Math.round(12 * scale);
+    const width = Math.min(
+      Math.round(tabDip * scale),
+      Math.floor((rc.right - origin - Math.round(40 * scale)) / count),
+    );
     sendMessage(tabs, WM_LBUTTONUP, 0, (rc.right - 1) | (Math.round(rc.bottom / 2) << 16));
     const cap = captureWindowPixels(tabs);
     if (!cap) throw new Error("capture failed");
     captureWindowToPng(tabs, join(dir, "tabs.png"));
     let iconLeft = Infinity;
     for (let y = Math.round(8 * scale); y < rc.bottom - 8 * scale; y++) {
-      for (let x = width; x < 2 * width; x++) {
+      for (let x = origin + width; x < origin + 2 * width; x++) {
         const at = (y * cap.w + x) * 4;
         if (cap.data[at + 2] > 180 && cap.data[at + 1] > 150 && cap.data[at] < 100)
-          iconLeft = Math.min(iconLeft, x - width);
+          iconLeft = Math.min(iconLeft, x - origin - width);
       }
     }
     const expectedInset = width >= 32 * scale ? 8 * scale : (width - Math.min(16 * scale, width)) / 2;
     if (Math.abs(iconLeft - expectedInset) > 2)
       throw new Error(`icon inset is ${iconLeft / scale} DIP; expected ${expectedInset / scale} DIP`);
-    const x = Math.round(Math.max(width - 16 * scale, width / 2)),
+    const x = origin + Math.round(Math.max(width - 16 * scale, width / 2)),
       y = Math.round(rc.bottom / 2);
     let ink = 0;
     for (let py = y - Math.round(5 * scale); py <= y + Math.round(5 * scale); py++) {

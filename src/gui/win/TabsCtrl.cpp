@@ -548,11 +548,11 @@ void NewTabBtn::Paint(VirtPaintCtx& ctx) {
         gfx->FillRect({sepX, sepY, sepDx, sepDy}, sepCol);
     }
 
-    int circleSz = DpiScale(28);
+    int circleSz = DpiScale(ChromeStyle::feedbackSize);
     int cx = isRtl ? (r.x + (r.dx - sepDx) / 2) : (r.x + sepDx + (r.dx - sepDx) / 2);
     int cy = r.y + (r.dy / 2) + tabsCtrl->ContentDy();
     if (isHovered) {
-        Color hoverBg = isLight ? MkRgb(0xD0, 0xD5, 0xDC) : MkRgb(0x3A, 0x3E, 0x42);
+        Color hoverBg = ChromeStyle::Overlay(ChromeStyle::Bar(isLight), ChromeStyle::Text(isLight), 0x1A);
         gfx->FillEllipse({cx - (circleSz / 2), cy - (circleSz / 2), circleSz, circleSz}, hoverBg);
     }
 
@@ -561,7 +561,7 @@ void NewTabBtn::Paint(VirtPaintCtx& ctx) {
     float thick = (float)DpiScale(14) / 10.0f;
     float fx = (float)cx;
     float fy = (float)cy;
-    Color col = isLight ? MkRgb(0x1F, 0x1F, 0x1F) : MkRgb(0xE8, 0xEA, 0xED);
+    Color col = ChromeStyle::Text(isLight);
     gfx->DrawLineAA({(int)(fx - arm), cy}, {(int)(fx + arm), cy}, col, thick);
     gfx->DrawLineAA({cx, (int)(fy - arm)}, {cx, (int)(fy + arm)}, col, thick);
 }
@@ -674,8 +674,28 @@ TabCtrl* TabsCtrl::TabCtrlAt(int idx) {
 }
 
 PlatformFont* TabsCtrl::GetFont() const {
-    return font;
+    constexpr int kTabTextSizeDip = 13;
+    return GetUserGuiFont(StrL("Microsoft YaHei"), DpiScaleByDpi(DpiGetForHwnd(hwnd), kTabTextSizeDip));
 }
+
+#if IS_DEBUG
+void TabsCtrl::AppendTestBounds(str::Builder& out) {
+    Rect client = HwndClientRect(hwnd);
+    out.Append(fmt("tabs=%d active=%d bar=%d,%d,%d,%d newButton=%d frozen=%d\n", TabCount(), GetSelected(), client.x,
+                   client.y, client.dx, client.dy, NewTabBtnDx(), tabWidthFrozen ? 1 : 0));
+    out.Append(fmt("drag=%d index=%d slot=%d x=%d grab=%d,%d capture=%d\n", draggingTab ? 1 : 0, dragTabIdx, dragSlot,
+                   dragX, grabLocation.x, grabLocation.y, GetCapture() == hwnd ? 1 : 0));
+    for (int i = 0; i < len(tabCtrls); i++) {
+        Rect tab = tabCtrls[i]->BoundsInWindow();
+        Rect close = tabCtrls[i]->closeBtn->BoundsInWindow();
+        TabVisualGeometry geometry = tabCtrls[i]->VisualGeometry(tab);
+        Rect icon = geometry.icon;
+        out.Append(fmt("tab=%d rect=%d,%d,%d,%d close=%d,%d,%d,%d icon=%d,%d,%d,%d closeVisible=%d compact=%d\n", i,
+                       tab.x, tab.y, tab.dx, tab.dy, close.x, close.y, close.dx, close.dy, icon.x, icon.y, icon.dx,
+                       icon.dy, tabCtrls[i]->CloseVisible() ? 1 : 0, icon.dx == 0 ? 1 : 0));
+    }
+}
+#endif
 
 void TabsCtrl::SetFont(PlatformFont* fontIn) {
     font = fontIn;
@@ -736,9 +756,17 @@ int TabsCtrl::NewTabBtnDx() {
 }
 
 int TabsCtrl::TabWidthForCount(int width, int count) {
-    int maxWidth = std::max(1, (width - 5 - NewTabBtnDx()) / std::max(1, count));
+    int foot = DpiScaleByDpi(DpiGetForHwnd(hwnd), kTabFootDip);
+    int available = width - foot - std::max(foot, NewTabBtnDx());
+    int maxWidth = std::max(1, available / std::max(1, count));
     int preferred = tabWidthFrozen && frozenTabDx > 0 ? frozenTabDx : tabDefaultDx;
     return std::min(preferred, maxWidth);
+}
+
+int TabsCtrl::TabStartX(int width, int slotsWidth) {
+    int foot = DpiScaleByDpi(DpiGetForHwnd(hwnd), kTabFootDip);
+    // The add button's slot already leaves room for the arc on its side.
+    return IsTabsRtl(hwnd) ? std::max(std::max(foot, NewTabBtnDx()), width - foot - slotsWidth) : foot;
 }
 
 void TabsCtrl::ShowIncomingSlot(int slot) {
@@ -780,14 +808,9 @@ void TabsCtrl::LayoutTabs() {
     // pack tabs left-to-right (LTR) or right-aligned with reversed order (RTL)
     bool isRtl = IsTabsRtl(hwnd);
     int btnDx = NewTabBtnDx();
-    int totalW = slots * tabSize.dx + btnDx;
-    int x = 0;
-    if (isRtl && totalW < rect.dx) {
-        x = rect.dx - totalW;
-    }
+    int x = TabStartX(rect.dx, slots * tabSize.dx);
     if (isRtl && newTabBtn) {
-        newTabBtn->SetBounds({rect.x + x, rect.y, btnDx, tabSize.dy});
-        x += btnDx;
+        newTabBtn->SetBounds({rect.x + x - btnDx, rect.y, btnDx, tabSize.dy});
     }
     vroot->SetBounds(rect);
     VirtCtrl::SetBounds(rect);
@@ -1259,7 +1282,7 @@ static Rect PreviewSlot(TabsCtrl* tabs, Point screen, Size tab, Point grab) {
     int width = tabs->TabWidthForCount(bounds.dx, count + 1);
     int anchor = MulDiv(grab.x, width, std::max(1, tab.dx));
     bool rtl = IsTabsRtl(tabs->hwnd);
-    int origin = rtl ? std::max(0, bounds.dx - width * (count + 1)) : 0;
+    int origin = tabs->TabStartX(bounds.dx, width * (count + 1));
     Point local = HwndScreenToClient(tabs->hwnd, screen);
     int left = std::clamp(local.x - anchor, origin, origin + count * width);
     int slot = (left - origin + width / 2) / width;
@@ -1354,7 +1377,7 @@ void TabsCtrl::UpdateTabDrag(Point p) {
     }
     bool rtl = IsTabsRtl(hwnd);
     int first = FirstUnpinnedTab(this);
-    int origin = rtl ? strip.dx - TabCount() * tabSize.dx : 0;
+    int origin = TabStartX(strip.dx, TabCount() * tabSize.dx);
     int minX = origin + (rtl ? 0 : first * tabSize.dx);
     int maxX = origin + (TabCount() - 1 - (rtl ? first : 0)) * tabSize.dx;
     dragX = std::clamp(p.x - grabLocation.x, minX, maxX);

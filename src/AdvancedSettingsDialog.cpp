@@ -1545,3 +1545,21 @@ void ShowAdvancedSettingsDialog(MainWindow* win) {
     }
     gAdvancedSettingsWnd = wnd;
 }
+
+void ShowAdvancedSettingsDialogQuery(MainWindow* win, Str query) {
+    ShowAdvancedSettingsDialog(win);
+    if (gAdvancedSettingsWnd && gAdvancedSettingsWnd->editFilter && len(query) > 0) {
+        HWND filter = gAdvancedSettingsWnd->editFilter->hwnd;
+        SetWindowTextW(filter, CWStrTemp(query));
+        if (gAdvancedSettingsWnd->model && gAdvancedSettingsWnd->model->ItemsCount() == 0) {
+            SetWindowTextW(filter, L"");
+        }
+        HwndSetFocus(filter);
+    }
+}
+
+bool FocusAdvancedSettingsDialog() {
+    if (!gAdvancedSettingsWnd || gAdvancedSettingsWnd->deleteScheduled) return false;
+    HwndToForeground(gAdvancedSettingsWnd->hwnd);
+    return true;
+}

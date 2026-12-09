@@ -27,6 +27,7 @@
 #include "HomePage.h"
 #include "Installer.h"
 #include "UpdateCheck.h"
+#include "SumatraDialogs.h"
 
 static Kind kNotifUpdateCheckInProgress = StrL("notifUpdateCheckInProgress").s;
 
@@ -64,7 +65,7 @@ static bool gUpdateCheckInProgress = false;
 // update notification)
 static bool gUpdateAutoInstall = false;
 
-// the bottom-left "update available" notification (with the download link)
+// Used to clear update notifications from earlier checks.
 static Kind kNotifUpdateAvailable = StrL("notifUpdateAvailable").s;
 
 struct UpdateInfo {
@@ -99,12 +100,16 @@ struct UpdateInfo {
     }
 };
 
-// an available update surfaced by the pre-release startup notification; the
-// "Download and update" link downloads & installs it (owned here until then)
+// An available update retained until the user starts it.
 static UpdateInfo* gPendingUpdate = nullptr;
 
+static bool UpdateProviderMatchesFork() {
+    // The bundled sumatrapdfreader.org provider cannot update this fork.
+    return false;
+}
+
 bool HasPendingPreReleaseUpdate() {
-    return gPendingUpdate != nullptr;
+    return UpdateProviderMatchesFork() && gPendingUpdate != nullptr;
 }
 
 /*
@@ -456,41 +461,12 @@ static void DownloadUpdateAsync(DownloadUpdateAsyncData* data) {
     uitask::Post(fn, "TaskShowAutoUpdateDialog");
 }
 
-// pre-release builds surface an available update with a bottom-left notification
-// whose "Download and update" link triggers a one-click download + install
-static void ShowUpdateAvailableNotification(MainWindow* win, UpdateInfo* updateInfo) {
-    if (!win || !updateInfo) {
+// Download and install only after the user invokes the update command.
+void DownloadAndInstallPendingUpdate(MainWindow* win) {
+    if (!UpdateProviderMatchesFork()) {
+        if (win) ShowSettingsDialogPage(win, 5);
         return;
     }
-    TempStr link = fmt("[%s](CmdInstallPrereleaseUpdate)", Tr("Update"));
-    // pre-release "Latest" is a build number (e.g. 17616); show as 3.7.17616
-    TempStr displayVer = updateInfo->latestVer;
-    if (!str::ContainsChar(displayVer, '.')) {
-        displayVer = fmt("%s.%s", StrL(CURR_VERSION_MAJOR_STRA), displayVer);
-    }
-    TempStr msg;
-    if (updateInfo->builtOn) {
-        msg = fmt(Tr("Version %s from %s available. %s").s, displayVer, updateInfo->builtOn, link);
-    } else {
-        msg = fmt(Tr("Version %s available. %s").s, displayVer, link);
-    }
-    NotificationCreateArgs args;
-    args.hwndParent = win->hwndCanvas;
-    args.msg = msg;
-    args.warning = true; // yellowish background so it stands out
-    args.groupId = kNotifUpdateAvailable;
-    args.timeoutMs = 0; // persist until the user clicks the link or closes it
-    args.corner = NotifCorner::BottomLeft;
-    args.xMargin = 2;
-    args.yMargin = 2;
-    ShowNotification(args);
-}
-
-// called when the user clicks "Download and update" in the pre-release update
-// notification: download the pending update and (via gUpdateAutoInstall) install
-// it without the confirmation dialog
-// download + install the update surfaced by the pre-release update notification
-void DownloadAndInstallPendingUpdate(MainWindow* win) {
     if (!win || !gPendingUpdate) {
         return;
     }
@@ -701,6 +677,9 @@ static DWORD MaybeStartUpdateDownload(HWND hwndParent, HttpRsp* rsp, UpdateCheck
     }
     HWND hwndForNotif = win->hwndCanvas;
     if (!ShouldDownloadUpdate(updateInfo)) {
+        SetAboutUpdateVersion({});
+        delete gPendingUpdate;
+        gPendingUpdate = nullptr;
         Str myVer = StrL(UPDATE_CHECK_VERA);
         logf("ShowAutoUpdateDialog: myVer >= latestVer ('%s' >= '%s')\n", myVer, updateInfo->latestVer);
         /* if automated => don't notify that there is no new version */
@@ -711,6 +690,22 @@ static DWORD MaybeStartUpdateDownload(HWND hwndParent, HttpRsp* rsp, UpdateCheck
             }
         }
         delete updateInfo;
+        return 0;
+    }
+
+    if (updateCheckType == UpdateCheck::Automatic) {
+        TempStr displayVer = updateInfo->latestVer;
+        if (!str::ContainsChar(displayVer, '.')) {
+            displayVer = fmt("%s.%s", StrL(CURR_VERSION_MAJOR_STRA), displayVer);
+        }
+        SetAboutUpdateVersion(fmt(Tr("Version %s available.").s, displayVer));
+        delete gPendingUpdate;
+        gPendingUpdate = nullptr;
+        if (len(updateInfo->dlURL) > 0 && IsTrustedUpdateDlUrl(updateInfo->dlURL)) {
+            gPendingUpdate = updateInfo;
+        } else {
+            delete updateInfo;
+        }
         return 0;
     }
 
@@ -727,16 +722,6 @@ static DWORD MaybeStartUpdateDownload(HWND hwndParent, HttpRsp* rsp, UpdateCheck
         RemoveNotificationsForGroup(win->hwndCanvas, kNotifUpdateCheckInProgress);
         NotifySuspiciousUpdate(hwndParent, updateInfo->dlURL);
         delete updateInfo;
-        return 0;
-    }
-
-    // pre-release automatic check: don't download yet. Show a bottom-left
-    // notification whose "Download and update" link does the download + install.
-    if (updateCheckType == UpdateCheck::Automatic && gIsPreReleaseBuild) {
-        RemoveNotificationsForGroup(hwndForNotif, kNotifUpdateCheckInProgress);
-        delete gPendingUpdate;       // drop any update from a previous check
-        gPendingUpdate = updateInfo; // take ownership (freed when installed/replaced)
-        ShowUpdateAvailableNotification(win, updateInfo);
         return 0;
     }
 
@@ -853,6 +838,10 @@ static void UpdateCheckAsync(UpdateCheckAsyncData* data) {
 // if autoCheck is true, this is a check *not* triggered by explicit action
 // of the user and therefore will show less UI
 void StartAsyncUpdateCheck(MainWindow* win, UpdateCheck updateCheckType) {
+    if (!UpdateProviderMatchesFork()) {
+        if (win && updateCheckType == UpdateCheck::UserInitiated) ShowSettingsDialogPage(win, 5);
+        return;
+    }
     if (!ShouldCheckForUpdate(updateCheckType)) {
         return;
     }

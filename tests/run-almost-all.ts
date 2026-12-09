@@ -365,6 +365,7 @@ import { testit as issue6148 } from "./issue-6148.ts";
 import { testit as issue6184 } from "./issue-6184.ts";
 import { testit as issue6220 } from "./issue-6220.ts";
 import { testit as sessionRestoreTabState } from "./session-restore-tab-state.ts";
+import { testit as detachedTabWindow } from "./detached-tab-window.ts";
 import { testit as issue6239 } from "./issue-6239.ts";
 import { testit as toolPoster } from "./tool-poster.ts";
 import { testit as toolMerge } from "./tool-merge.ts";
@@ -389,6 +390,7 @@ export const tests: NamedTest[] = [
   ["issue-5978", issue5978],
   ["polyline-annotation-placement", polylineAnnotationPlacement],
   ["session-restore-tab-state", sessionRestoreTabState],
+  ["detached-tab-window", detachedTabWindow],
   ["exit-edit-pdf-deselects", exitEditPdfDeselects],
   ["annotation clipboard tests", annotationClipboardTests],
   ["issue-6113", issue6113],

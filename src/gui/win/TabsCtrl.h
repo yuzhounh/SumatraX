@@ -215,7 +215,11 @@ struct TabsCtrl : VirtCtrl {
 
     void LayoutTabs();
     int TabWidthForCount(int, int);
+    int TabStartX(int width, int slotsWidth);
     void ShowIncomingSlot(int);
+#if IS_DEBUG
+    void AppendTestBounds(str::Builder& out);
+#endif
     void ScheduleRepaint();
     TabsCtrl::MouseState TabStateFromMousePosition(const Point& p);
     HBITMAP RenderForDragging(int idx);

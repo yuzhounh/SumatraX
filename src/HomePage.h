@@ -19,6 +19,7 @@ bool HomePageIsListView();
 void SetHomePageListView(bool listView);
 
 void SetPromoString(Str s);
+void SetAboutUpdateVersion(Str version);
 void FreeHomePageTips();
 void HomePageInvalidateLayoutCache();
 

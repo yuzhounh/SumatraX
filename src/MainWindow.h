@@ -64,8 +64,8 @@ struct FindMatch {
 // factor by how large the non-maximized caption should be in relation to the tabbar
 constexpr float kCaptionTabBarDyFactor = 1.0f;
 
-// gap in pixels between top of caption and tabs; this area allows dragging the window
-constexpr int kCaptionTopPadding = 8;
+constexpr int kCaptionHeightDip = 40;
+constexpr int kCaptionButtonWidthDip = 46;
 
 enum CaptionButtons {
     CB_BTN_FIRST = 0,

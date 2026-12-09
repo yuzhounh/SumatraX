@@ -117,6 +117,7 @@ Try [MarkLexis](https://marklexis.arslexis.io): a bookmarking web application.
 )promos");
 
 static Str promoFromServer;
+static Str gAboutUpdateVersion;
 
 static void FreeHomeFileIcons();
 
@@ -185,6 +186,8 @@ void FreeHomePageTips() {
         gTipsParsed = false;
     }
     str::Free(promoFromServer);
+    str::Free(gAboutUpdateVersion);
+    gAboutUpdateVersion = {};
     FreeHomeFileIcons();
     HomePageInvalidateLayoutCache();
 }
@@ -297,6 +300,13 @@ static void OpenAboutUrl(VirtMouseEvent* ev) {
 void SetPromoString(Str s) {
     if (len(s) == 0) return;
     str::ReplaceWithCopy(&promoFromServer, s);
+}
+
+void SetAboutUpdateVersion(Str) {
+    str::ReplaceWithCopy(&gAboutUpdateVersion, {});
+    if (gHwndAbout) {
+        HwndInvalidate(gHwndAbout);
+    }
 }
 
 static TempStr GetAppVersionTemp() {
@@ -524,7 +534,11 @@ void AboutCtrl::Sync() {
         // without disk access the url can't be opened, so it isn't a link
         right->withUnderline = isLink;
         right->SetFlag(vwfNoHitTest, !isLink);
-        right->SetText(el->rightTxt ? TrimGitTemp(el->rightTxt) : Str(GetAppVersionTemp()));
+        TempStr text = el->rightTxt ? TrimGitTemp(el->rightTxt) : GetAppVersionTemp();
+        if (len(el->rightTxt) == 0 && gAboutUpdateVersion) {
+            text = fmt("%s (%s)", text, gAboutUpdateVersion);
+        }
+        right->SetText(text);
     }
 }
 

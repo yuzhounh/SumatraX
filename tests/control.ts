@@ -111,6 +111,8 @@ export enum ControlCommand {
   TestFrameNcStrips = 114,
   TestMergePdf = 115,
   TestWheelWhileClosing = 116,
+  TestSettingsHub = 117,
+  TestTabSearch = 118,
 }
 
 export type ControlArg = number | string | Uint8Array | ControlArg[];

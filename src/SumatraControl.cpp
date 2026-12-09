@@ -935,6 +935,10 @@ enum class ControlCmd : u16 {
     TestFrameNcStrips = 114,
     TestMergePdf = 115,
     TestWheelWhileClosing = 116,
+#if IS_DEBUG
+    TestSettingsHub = 117,
+    TestTabSearch = 118,
+#endif
 };
 
 enum class ControlArgType : u16 {
@@ -2218,6 +2222,29 @@ static void ExecuteControlRequest(ControlRequest* req) {
             AppendTestResult(req, exitCode, res);
             break;
         }
+
+#if IS_DEBUG
+        case ControlCmd::TestSettingsHub: {
+            Str action = StringArg(req, 0);
+            Str argument = StringArg(req, 1);
+            i32 value = 0;
+            IntArg(req, 2, value);
+            int exitCode = 0;
+            Str result = SettingsHubResultTemp(action, argument, value, &exitCode);
+            AppendTestResult(req, exitCode, result);
+            break;
+        }
+        case ControlCmd::TestTabSearch: {
+            Str action = StringArg(req, 0);
+            Str argument = StringArg(req, 1);
+            i32 value = 0;
+            IntArg(req, 2, value);
+            int exitCode = 0;
+            Str result = TabSearchResultTemp(action, argument, value, &exitCode);
+            AppendTestResult(req, exitCode, result);
+            break;
+        }
+#endif
 
         case ControlCmd::TestFavoriteNav: {
             Str action = StringArg(req, 0);

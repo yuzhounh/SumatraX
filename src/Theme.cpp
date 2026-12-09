@@ -518,9 +518,6 @@ static Theme* gCurrentTheme = nullptr;
 static Theme* gThemeLight = nullptr;
 static Themes* gParsedThemes = nullptr;
 static thread_local bool gImageUiTheme = false;
-static HHOOK gThemeCallHook = nullptr;
-static HHOOK gThemeReturnHook = nullptr;
-static Vec<bool> gThemeCallStack;
 
 static Theme* UiTheme() {
     return gImageUiTheme && gThemes ? (*gThemes)[1] : gCurrentTheme;
@@ -536,16 +533,8 @@ static void SelectUiTheme(ControlColorContext context) {
     UpdateGuiColorsFromTheme();
 }
 
-bool WindowUsesImageTheme(MainWindow* win) {
-    WindowTab* tab = win ? win->CurrentTab() : nullptr;
-    if (!tab || tab->IsNonDocumentTab()) {
-        return false;
-    }
-    if (EngineBase* engine = tab->GetEngine()) {
-        return engine->IsImageCollection();
-    }
-    FileType type = GuessFileTypeFromName(tab->filePath, true);
-    return IsEngineImageSupportedFileType(type) || IsEngineCbxSupportedFileType(type);
+bool WindowUsesImageTheme(MainWindow* /*win*/) {
+    return false;
 }
 
 WindowThemeScope::WindowThemeScope() : previous(gImageUiTheme) {
@@ -562,36 +551,7 @@ WindowThemeScope::~WindowThemeScope() {
     SelectUiTheme(previous ? ControlColorContext::Image : ControlColorContext::Standard);
 }
 
-static LRESULT CALLBACK ThemeBeforeMessage(int code, WPARAM wp, LPARAM lp) {
-    if (code >= 0) {
-        VecAppend(gThemeCallStack, gImageUiTheme);
-        auto* message = (CWPSTRUCT*)lp;
-        if (MainWindow* win = FindMainWindowByHwnd(message->hwnd)) {
-            SelectUiTheme(WindowUsesImageTheme(win) ? ControlColorContext::Image : ControlColorContext::Standard);
-        }
-    }
-    return CallNextHookEx(gThemeCallHook, code, wp, lp);
-}
-
-static LRESULT CALLBACK ThemeAfterMessage(int code, WPARAM wp, LPARAM lp) {
-    LRESULT result = CallNextHookEx(gThemeReturnHook, code, wp, lp);
-    if (code >= 0 && len(gThemeCallStack) > 0) {
-        SelectUiTheme(VecPop(gThemeCallStack) ? ControlColorContext::Image : ControlColorContext::Standard);
-    }
-    return result;
-}
-
-static void InitWindowThemes() {
-    bool previous = gImageUiTheme;
-    SelectUiTheme(ControlColorContext::Image);
-    DarkModeApplyThemeColors();
-    SelectUiTheme(previous ? ControlColorContext::Image : ControlColorContext::Standard);
-    if (!gThemeCallHook) {
-        DWORD threadId = GetCurrentThreadId();
-        gThemeReturnHook = SetWindowsHookExW(WH_CALLWNDPROCRET, ThemeAfterMessage, nullptr, threadId);
-        gThemeCallHook = SetWindowsHookExW(WH_CALLWNDPROC, ThemeBeforeMessage, nullptr, threadId);
-    }
-}
+static void InitWindowThemes() {}
 
 static bool HasCurrentTheme() {
     return gCurrentTheme != nullptr;
@@ -636,12 +596,6 @@ bool ThemeUsesHighContrastColors() {
 }
 
 void FreeThemes() {
-    if (gThemeCallHook) {
-        UnhookWindowsHookEx(gThemeCallHook);
-        UnhookWindowsHookEx(gThemeReturnHook);
-        gThemeCallHook = gThemeReturnHook = nullptr;
-        VecReset(gThemeCallStack);
-    }
     delete gThemes; // no need to free members, they are owned by gParsedThemes
     gThemes = nullptr;
     FreeParsedThemes(gParsedThemes);

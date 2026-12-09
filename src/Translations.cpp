@@ -9,6 +9,7 @@
 
 #include "resource.h"
 #include "Translations.h"
+#include "TranslationsSupplemental.h"
 
 namespace trans {
 
@@ -130,6 +131,10 @@ Str GetTranslation(Str s) {
         // 0 is english, no translation needed
         return s;
     }
+    Str supp = GetSupplementalTranslation(s, gCurrLangCode);
+    if (len(supp) > 0) {
+        return supp;
+    }
     auto* c = gTranslationCache;
     if (!c) {
         // translations failed to load (e.g. corrupted resource data)
@@ -157,7 +162,20 @@ Str GetTranslation(Str s) {
             return tr;
         }
     }
-    ReportDebugIf(true);
+    for (int i = 0; i < n; i++) {
+        int idx = i * 2;
+        Str s2 = c->At(idx);
+        if (EqIgnoreAmpersand(s, s2)) {
+            Str tr = c->At(idx + 1);
+            if (len(tr) > 0) {
+                if (str::ContainsI(s, StrL("Change Language")) && !str::ContainsI(tr, StrL("Change Language"))) {
+                    tr = str::JoinTemp(tr, StrL(" (Change Language)"));
+                }
+                return tr;
+            }
+        }
+    }
+    logf("Translation key missing; keeping original text: '%s'\n", s);
     return s;
 }
 

@@ -1673,6 +1673,11 @@ static void OnToolbarButtonClicked(MainWindow* win, VirtMouseEvent* ev) {
     }
     // right-click:
     if (ev->button == 1) {
+        if (cmdId == CmdToggleMenuBar) {
+            ShowCompleteMenu(win, GetToolbarButtonScreenRect(win, cmdId));
+            ev->didHandle = true;
+            return;
+        }
         if (ShowToolbarButtonDropdown(win, cmdId)) {
             ev->didHandle = true;
             return;

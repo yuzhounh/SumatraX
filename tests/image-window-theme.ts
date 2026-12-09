@@ -113,7 +113,7 @@ async function checkTheme(minimal: boolean): Promise<void> {
     if (!sendCopyDataW(frame, COPY_DATA_DDE_W, `[Open("${image}")]`))
       throw new Error("image-window-theme: image open failed");
     await client.waitForRenderIdle();
-    await expectTheme(frame, true);
+    await expectTheme(frame, false);
     for (let i = 0; i < 3; i++) {
       sendCommandSync(frame, cmdId("CmdPrevTab"));
       await client.waitForRenderIdle();
@@ -121,7 +121,7 @@ async function checkTheme(minimal: boolean): Promise<void> {
       if (pageHash(frame) !== originalPage) throw new Error("image-window-theme: PDF page changed after image tab");
       sendCommandSync(frame, cmdId("CmdNextTab"));
       await client.waitForRenderIdle();
-      await expectTheme(frame, true);
+      await expectTheme(frame, false);
     }
     sendCommandSync(frame, cmdId("CmdCloseCurrentDocument"));
     await client.waitForRenderIdle();
@@ -142,21 +142,21 @@ async function checkTheme(minimal: boolean): Promise<void> {
       { timeoutMs: 8000, error: "image-window-theme: no second window" },
     );
     moveWindow(second, 50, 50, 700, 620);
-    await expectTheme(second, true);
+    await expectTheme(second, false);
     for (let i = 0; i < 3; i++) {
       repaintWindow(frame);
       await expectTheme(frame, false);
       if (pageHash(frame) !== originalPage) throw new Error("image-window-theme: other window changed PDF page");
       repaintWindow(second);
-      await expectTheme(second, true);
+      await expectTheme(second, false);
       await sleep(10);
     }
     captureWindowToPng(frame, join(dir, "pdf-window.png"));
     captureWindowToPng(second, join(dir, "image-window.png"));
     if (!minimal) {
-      await expectMenu(second, true);
+      await expectMenu(second, false);
       await expectMenu(frame, false);
-      await expectTheme(second, true);
+      await expectTheme(second, false);
       await expectTheme(frame, false);
       if (pageHash(frame) !== originalPage) throw new Error("image-window-theme: PDF changed after menu repaint");
     }

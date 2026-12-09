@@ -17,6 +17,7 @@ struct OverlayScrollbar {
     enum class Mode {
         Smart,
         Thick,
+        Popup,
     };
 
     enum class State {
@@ -29,6 +30,7 @@ struct OverlayScrollbar {
 
     HWND hwnd = nullptr;      // the scrollbar top-level window
     HWND hwndOwner = nullptr; // positioned relative to this window; receives scroll messages
+    HWND hwndViewport = nullptr;
     Type type = Type::Vert;
     Mode mode = Mode::Smart;
 
@@ -41,6 +43,11 @@ struct OverlayScrollbar {
 
     int thinWidth = 0;
     int thickWidth = 0;
+    int popupHitDip = 12;
+    Color popupTrackColor = kColorUnset;
+    Color popupThumbColor = kColorUnset;
+    Color popupHoverColor = kColorUnset;
+    Color popupDragColor = kColorUnset;
 
     // auto-hide timing (milliseconds)
     int showAfterScrollMs = 5000;    // how long to show thin bar after scroll info update
@@ -73,6 +80,10 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb);
 
 void OverlayScrollbarShow(OverlayScrollbar* sb, bool show);
 void OverlayScrollbarHide(OverlayScrollbar* sb);
+
+#if IS_DEBUG
+int OverlayScrollbarCountFor(HWND owner);
+#endif
 
 void OverlayScrollbarNotifyScroll(OverlayScrollbar* sb);
 

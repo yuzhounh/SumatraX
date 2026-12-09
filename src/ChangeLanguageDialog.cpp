@@ -61,13 +61,23 @@ void ChangeLanguageWnd::FilterList() {
     VecReset(langIdxByListIdx);
     int itemToSelect = 0;
     Str currLangCode = trans::GetCurrentLangCode();
+
+    bool filterZh = filter && (str::ContainsI(filter, StrL("zh")) || str::ContainsI(filter, StrL("中文")));
+
     for (int i = 0; i < trans::GetLangsCount(); i++) {
         TempStr name = trans::GetLangNameByIdxTemp(i);
-        if (filter && !str::ContainsI(name, filter)) {
-            continue;
+        Str code = trans::GetLangCodeByIdxTemp(i);
+        if (filter) {
+            bool matches = str::ContainsI(name, filter) || str::ContainsI(code, filter);
+            if (!matches && filterZh && (str::EqI(code, StrL("cn")) || str::EqI(code, StrL("tw")))) {
+                matches = true;
+            }
+            if (!matches) {
+                continue;
+            }
         }
         model->strings.Append(name);
-        if (str::Eq(trans::GetLangCodeByIdxTemp(i), currLangCode)) {
+        if (str::Eq(code, currLangCode)) {
             itemToSelect = len(langIdxByListIdx);
         }
         VecAppend(langIdxByListIdx, i);

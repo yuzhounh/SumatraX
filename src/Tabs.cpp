@@ -330,6 +330,9 @@ static void MigrateTab(WindowTab* tab, MainWindow* newWin, const TabsCtrl::Migra
         delete tab;
         CloseWindowIfNoDocuments(oldWin);
     }
+    if (createWindow && IsMainWindowValidAndNotClosing(newWin)) {
+        ShowMainWindow(newWin, WIN_STATE_NORMAL);
+    }
 }
 
 // Selects the given tab (0-based index)

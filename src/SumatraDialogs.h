@@ -49,6 +49,14 @@ Str ShowGetPasswordDialog(HWND hwndParent, Str fileName, bool* rememberPassword,
 void ShowGoToPageDialog(MainWindow* win);
 void ShowInverseSearchDialog(MainWindow* win);
 void ShowSettingsDialog(MainWindow* win);
+void ShowSettingsDialogPage(MainWindow* win, int category);
+void RequestAdvancedSettings(MainWindow* win, Str query = {});
+void RequestSettingsFileEditor(MainWindow* win);
+void ShowAdvancedSettingsDialogQuery(MainWindow* win, Str query);
+bool FocusAdvancedSettingsDialog();
+#if IS_DEBUG
+TempStr SettingsHubResultTemp(Str action, Str argument, int value, int* exitCodeOut);
+#endif
 
 enum class PrintRangeAdv {
     All = 0,

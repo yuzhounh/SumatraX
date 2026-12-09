@@ -195,6 +195,7 @@ int ToolbarModeFromPrefs();
 bool ToolbarModeIsOverlay();
 bool ToolbarModeIsHidden();
 void SetToolbarMode(int mode);
+void ApplySettingsChrome();
 int FullscreenToolbarModeFromPrefs();
 void SetFullscreenToolbarMode(int mode);
 
@@ -369,4 +370,7 @@ TempStr GetSumatraBuildSpecificDirTemp();
 bool IsSupportedImageFileType(FileType kind);
 bool IsCurrentTabImage(MainWindow* win);
 bool GetFolderImageInfo(Str filePath, int& currOut, int& totalOut);
+#if IS_DEBUG
+TempStr TabSearchResultTemp(Str action, Str argument, int value, int* exitCodeOut);
+#endif
 void OpenNextPrevImageInFolder(MainWindow* win, bool forward);

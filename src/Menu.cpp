@@ -2,6 +2,7 @@
    License: GPLv3 */
 
 #include "base/Base.h"
+#include <dwmapi.h>
 #include "base/AutoWin.h"
 #include "base/CmdLineArgs.h"
 #include "base/File.h"
@@ -34,6 +35,7 @@
 #include "MainWindow.h"
 #include "WindowTab.h"
 #include "Commands.h"
+#include "SumatraDialogs.h"
 #include "ExternalViewers.h"
 #include "Favorites.h"
 #include "FileThumbnails.h"
@@ -2991,7 +2993,8 @@ void MenuCustomDrawItem(HWND hwnd, DRAWITEMSTRUCT* dis) {
         delete gfx;
     };
 
-    Color bgCol = ThemeMainWindowBackgroundColor();
+    Color menuBgCol = ThemeMainWindowBackgroundColor();
+    Color bgCol = menuBgCol;
     Color txtCol = ThemeWindowTextColor();
 
     bool isSelected = bit::IsMaskSet(dis->itemState, (uint)ODS_SELECTED);
@@ -3012,15 +3015,22 @@ void MenuCustomDrawItem(HWND hwnd, DRAWITEMSTRUCT* dis) {
     int padY = DpiScale(kMenuPaddingY);
     int padX = DpiScale(kMenuPaddingX);
 
-    gfx->FillRect(rc, bgCol);
+    gfx->FillRect(rc, menuBgCol);
 
     if (isSeparator) {
         ReportIf(len(modi->text) != 0);
         int sx = rc.x + cxCheckMark;
         int y = rc.y + (rcDy / 2);
         int ex = rc.x + rc.dx - padX;
-        gfx->DrawLine({sx, y, ex - sx, 0}, txtCol);
+        gfx->DrawLine({sx, y, ex - sx, 0}, ThemeEdgeColor());
         return;
+    }
+
+    if (isSelected) {
+        int insetX = DpiScale(2);
+        int insetY = DpiScale(1);
+        Rect highlight{rc.x + insetX, rc.y + insetY, std::max(1, rc.dx - 2 * insetX), std::max(1, rc.dy - 2 * insetY)};
+        gfx->FillRoundedRect(highlight, DpiScale(8), bgCol);
     }
 
     // TODO: probably could be a bitmap etc.
@@ -3116,7 +3126,81 @@ void UpdateAppMenu(MainWindow* win, HMENU m) {
 }
 
 // Show the application menu as a vertical popup menu below the hamburger toolbar button.
-void ShowHamburgerMenu(MainWindow* win, Rect buttonScreen) {
+enum class MainMenuKind {
+    Workflow,
+    Complete
+};
+
+static Str WorkflowText(Str english, Str chinese) {
+    return str::EqI(trans::GetCurrentLangCode(), StrL("cn")) ? chinese : Tr(english);
+}
+
+static thread_local HMENU gRoundedMenu = nullptr;
+static thread_local bool gRoundingMenu = false;
+
+static bool MenuContains(HMENU root, HMENU menu) {
+    if (root == menu) {
+        return true;
+    }
+    int count = GetMenuItemCount(root);
+    for (int i = 0; i < count; i++) {
+        HMENU child = GetSubMenu(root, i);
+        if (child && MenuContains(child, menu)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void RoundMenuWindow(HWND hwnd) {
+    WCHAR className[32]{};
+    if (!GetClassNameW(hwnd, className, dimof(className)) || lstrcmpW(className, L"#32768") != 0) {
+        return;
+    }
+    MENUBARINFO info{sizeof(info)};
+    if (!GetMenuBarInfo(hwnd, OBJID_CLIENT, 0, &info) || !info.hMenu || !MenuContains(gRoundedMenu, info.hMenu)) {
+        return;
+    }
+    DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_DEFAULT;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners))) &&
+        corners != DWMWCP_ROUNDSMALL) {
+        corners = DWMWCP_ROUNDSMALL;
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    }
+}
+
+static LRESULT CALLBACK MenuCornerHook(int code, WPARAM wParam, LPARAM lParam) {
+    if (code >= 0 && gRoundedMenu && !gRoundingMenu) {
+        auto* message = (CWPSTRUCT*)lParam;
+        if (message->message == WM_WINDOWPOSCHANGING || message->message == WM_NCPAINT ||
+            (message->message == WM_SHOWWINDOW && message->wParam)) {
+            gRoundingMenu = true;
+            RoundMenuWindow(message->hwnd);
+            gRoundingMenu = false;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+// Only this popup tree is styled; the thread hook ends with TrackPopupMenu.
+struct MenuCornerScope {
+    HMENU previous;
+    HHOOK hook;
+
+    explicit MenuCornerScope(HMENU menu) : previous(gRoundedMenu) {
+        gRoundedMenu = menu;
+        hook = SetWindowsHookExW(WH_CALLWNDPROC, MenuCornerHook, nullptr, GetCurrentThreadId());
+    }
+
+    ~MenuCornerScope() {
+        if (hook) {
+            UnhookWindowsHookEx(hook);
+        }
+        gRoundedMenu = previous;
+    }
+};
+
+static void ShowMainPopup(MainWindow* win, Rect buttonScreen, MainMenuKind kind) {
     if (!win) {
         return;
     }
@@ -3124,7 +3208,38 @@ void ShowHamburgerMenu(MainWindow* win, Rect buttonScreen) {
     auto* ctx = NewBuildMenuCtx(tab, Point{0, 0});
     AutoDelete delCtx(ctx);
 
-    HMENU popup = BuildMenuFromDef(menuDefMenubar, CreatePopupMenu(), ctx);
+    MenuDef tools[] = {
+        {TrN("S&election"), (UINT_PTR)menuDefMainSelection},
+        {TrN("Read Aloud"), (UINT_PTR)menuDefReadAloud},
+        {TrN("Command Palette"), CmdCommandPalette},
+        {{}, 0},
+    };
+    MenuDef help[] = {
+        {TrN("&Manual"), CmdHelpOpenManual},
+        {TrN("&Keyboard Shortcuts"), CmdHelpOpenKeyboardShortcuts},
+        {TrN("Visit &Website"), CmdHelpVisitWebsite},
+        {TrN("&About"), CmdHelpAbout},
+        {{}, 0},
+    };
+    MenuDef workflow[] = {
+        {TrN("&Open..."), CmdOpenFile},
+        {TrN("Fin&d..."), CmdFindFirst},
+        {TrN("&Print..."), CmdPrint},
+        {StrL(kMenuSeparator), 0},
+        {WorkflowText(StrL("Reading & view"), StrL("阅读与视图")), (UINT_PTR)menuDefView},
+        {TrN("&Zoom"), (UINT_PTR)menuDefZoom},
+        {WorkflowText(StrL("Go to"), StrL("跳转")), (UINT_PTR)menuDefGoTo},
+        {WorkflowText(StrL("File operations"), StrL("文件操作")), (UINT_PTR)menuDefFile},
+        {WorkflowText(StrL("Tools"), StrL("工具")), (UINT_PTR)tools},
+        {WorkflowText(StrL("Favorites & tab groups"), StrL("收藏与标签组")), (UINT_PTR)menuDefFavorites},
+        {StrL(kMenuSeparator), 0},
+        {WorkflowText(StrL("&Settings..."), StrL("设置")), CmdOptions},
+        {WorkflowText(StrL("Complete menu"), StrL("完整菜单")), (UINT_PTR)menuDefMenubar},
+        {TrN("&Help"), (UINT_PTR)help},
+        {TrN("E&xit"), CmdExit},
+        {{}, 0},
+    };
+    HMENU popup = BuildMenuFromDef(kind == MainMenuKind::Complete ? menuDefMenubar : workflow, CreatePopupMenu(), ctx);
     if (!popup) {
         return;
     }
@@ -3145,7 +3260,11 @@ void ShowHamburgerMenu(MainWindow* win, Rect buttonScreen) {
 
     UINT flags = TPM_RETURNCMD | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_LEFTBUTTON;
     flags |= IsUIRtl() ? TPM_RIGHTALIGN : TPM_LEFTALIGN;
-    int cmdId = (int)TrackPopupMenu(popup, flags, x, y, 0, win->hwndFrame, nullptr);
+    int cmdId;
+    {
+        MenuCornerScope corners(popup);
+        cmdId = (int)TrackPopupMenu(popup, flags, x, y, 0, win->hwndFrame, nullptr);
+    }
     ToolbarNoteDropdownClosed();
 
     if (IsMainWindowValidAndNotClosing(win)) {
@@ -3158,9 +3277,21 @@ void ShowHamburgerMenu(MainWindow* win, Rect buttonScreen) {
         return;
     }
 
-    if (cmdId > 0) {
+    if (kind == MainMenuKind::Workflow && cmdId == CmdChangeTheme) {
+        ShowSettingsDialogPage(win, 0);
+    } else if (kind == MainMenuKind::Workflow && cmdId == CmdHelpAbout) {
+        ShowSettingsDialogPage(win, 5);
+    } else if (cmdId > 0) {
         ToolbarPostCommand(win, cmdId);
     }
+}
+
+void ShowHamburgerMenu(MainWindow* win, Rect buttonScreen) {
+    ShowMainPopup(win, buttonScreen, MainMenuKind::Workflow);
+}
+
+void ShowCompleteMenu(MainWindow* win, Rect buttonScreen) {
+    ShowMainPopup(win, buttonScreen, MainMenuKind::Complete);
 }
 
 // show/hide top-level menu bar. This doesn't persist across launches

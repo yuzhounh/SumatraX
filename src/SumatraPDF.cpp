@@ -8,6 +8,7 @@
 #include "base/DirScan.h"
 #include <dwmapi.h>
 #include "gui/Dpi.h"
+#include "gui/ChromeStyle.h"
 #include "base/File.h"
 #include "base/FileWatcher.h"
 #include "base/GuessFileType.h"
@@ -3184,7 +3185,7 @@ void VirtCaptionButton::SetBounds(Rect r) {
     win->captionBtn[id].visible = GetVisibility() == Visibility::Visible;
 }
 
-constexpr int kTabsButtonGapX = 32;
+constexpr int kTabsButtonGapX = 40;
 
 static void CreateCaptionLayout(MainWindow* win) {
     for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
@@ -3205,7 +3206,7 @@ static void CreateCaptionLayout(MainWindow* win) {
     // single row: sys | menu | tabs | gap | min | max/restore | close
     // two row:     sys | menu hwnd | drag | min | max/restore | close
     win->captionRow1 = new HBox();
-    win->captionRow1->alignCross = CrossAxisAlign::CrossEnd;
+    win->captionRow1->alignCross = CrossAxisAlign::CrossCenter;
     win->captionRow1->AddChild(win->capBtn[CB_SYSTEM_MENU]);
     win->captionRow1->AddChild(win->capBtn[CB_MENU]);
     win->captionRow1->AddChild(win->capMenuSlot);
@@ -7893,7 +7894,7 @@ constexpr int kTocMinDy = 100;
 
 constexpr int kFrameBorderSize = 1;
 // size (DIP) of the min/max/restore/close caption glyphs
-constexpr int kCaptionGlyphDip = 10;
+constexpr int kCaptionGlyphDip = ChromeStyle::captionGlyph;
 
 using UILayout = MainWindow::UIState::Layout;
 
@@ -7970,28 +7971,30 @@ static void SyncCaptionLayout(MainWindow* win) {
     bool maximized = IsZoomed(win->hwndFrame);
     bool twoRow = IsShowingMenuBarRebar(win);
     bool isRtl = IsUIRtl();
-    bool needPad = !maximized && !twoRow;
-    int tabHeight = GetTabbarHeight(win->hwndFrame);
-    int pad = needPad ? kCaptionTopPadding : 0;
+    int tabHeight = DpiScale(kCaptionHeightDip);
     int menuBarDy = twoRow ? GetMenuBarRebarHeight(win) : 0;
     bool hasFileTabs = WinHasFileTabs(win);
 
     win->captionRow1->rtl = isRtl;
     win->captionRow2->rtl = isRtl;
 
-    int winBtn = twoRow ? menuBarDy : (pad + tabHeight + 2);
-    // hamburger / app icon match the tab band; min/max/close span the pad too
-    int tabBtn = twoRow ? menuBarDy : tabHeight;
+    int winBtn = DpiScale(kCaptionButtonWidthDip);
+    int tabBtn = tabHeight;
 
     auto setBtn = [&](int id, bool vis, int sz) {
         // full caption height so every glyph centers on the same line as min/max/close
-        win->capBtn[id]->idealSize = {sz, winBtn};
+        win->capBtn[id]->idealSize = {sz, tabHeight};
         SetVis(win->capBtn[id], vis);
         win->captionBtn[id].id = id;
         win->captionBtn[id].visible = vis;
     };
-    setBtn(CB_SYSTEM_MENU, true, tabBtn);
     bool showCapMenu = !twoRow && (!gSettings || (!gSettings->minimalViewer && !gSettings->showToolbar));
+    int tabSearchWidth = tabBtn;
+    if (win->tabsInTitlebar && !twoRow && !showCapMenu) {
+        // The tab strip already provides clearance for the outward arc.
+        tabSearchWidth = (tabHeight + DpiScale(ChromeStyle::feedbackSize) + 1) / 2;
+    }
+    setBtn(CB_SYSTEM_MENU, true, tabSearchWidth);
     setBtn(CB_MENU, showCapMenu, tabBtn);
     setBtn(CB_MINIMIZE, true, winBtn);
     setBtn(CB_MAXIMIZE, !maximized, winBtn);
@@ -8007,21 +8010,20 @@ static void SyncCaptionLayout(MainWindow* win) {
     SetVis(win->capRow2Lead, twoRow && hasFileTabs && isRtl);
     SetVis(win->capRow2Trail, twoRow && hasFileTabs);
 
-    win->capGap->dx = kTabsButtonGapX;
-    // tabs sit below the top pad: lift their content to the caption's center line
+    win->capGap->dx = DpiScale(kTabsButtonGapX);
     if (win->tabsCtrl) {
-        win->tabsCtrl->contentDy = twoRow ? 0 : -(pad / 2);
+        win->tabsCtrl->contentDy = 0;
     }
-    win->capTabsRow1->dy = tabHeight + 2;
+    win->capTabsRow1->dy = tabHeight;
     win->capTabsRow2->dy = tabHeight;
 
     if (twoRow) {
-        win->capMenuSlot->dy = menuBarDy;
+        win->capMenuSlot->dy = std::min(menuBarDy, tabHeight);
         int rowDx = win->captionRect.dx;
         if (rowDx <= 0) {
             rowDx = HwndClientRect(win->hwndFrame).dx;
         }
-        int menuMax = std::max(rowDx - (4 * winBtn), 0);
+        int menuMax = std::max(rowDx - tabBtn - (3 * winBtn) - DpiScale(kTabsButtonGapX), 0);
         int natural = menuMax;
         if (win->hwndMenuToolbar) {
             int btnCount = TbGetButtonCount(win->hwndMenuToolbar);
@@ -8031,8 +8033,8 @@ static void SyncCaptionLayout(MainWindow* win) {
             }
         }
         win->capMenuSlot->dx = std::min(natural, menuMax);
-        win->capRow2Lead->dx = winBtn;
-        win->capRow2Trail->dx = 3 * winBtn;
+        win->capRow2Lead->dx = tabBtn;
+        win->capRow2Trail->dx = 3 * winBtn + DpiScale(kTabsButtonGapX);
         if (win->tabsCtrl) {
             bool showTabs = hasFileTabs && !win->isQuickLook;
             win->tabsVisible = showTabs;
@@ -10942,6 +10944,13 @@ static void ApplyMenuBarVisibility(MainWindow* win) {
     }
 }
 
+void ApplySettingsChrome() {
+    for (auto* win : gWindows) {
+        ShowOrHideToolbar(win);
+        ApplyMenuBarVisibility(win);
+    }
+}
+
 static void AppendLayoutFloats(str::Builder& b, Vec<float>* vals) {
     if (!vals) {
         return;
@@ -13375,11 +13384,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdCheckUpdate:
-            StartAsyncUpdateCheck(win, UpdateCheck::UserInitiated);
+            ShowSettingsDialogPage(win, 5);
             break;
 
         case CmdInstallPrereleaseUpdate:
-            DownloadAndInstallPendingUpdate(win);
+            ShowSettingsDialogPage(win, 5);
             break;
 
         case CmdTogglePdfPreviewLogging: {
@@ -13404,11 +13413,11 @@ static LRESULT FrameOnCommand(MainWindow* win, HWND hwnd, UINT msg, WPARAM wp, L
             break;
 
         case CmdAdvancedSettings:
-            ShowAdvancedSettingsDialog(win);
+            RequestAdvancedSettings(win);
             break;
 
         case CmdOpenSettingsFile:
-            OpenSettingsFileInEditor();
+            RequestSettingsFileEditor(win);
             break;
 
         case CmdChangeTheme:
@@ -14355,6 +14364,12 @@ void OpenSystemMenu(MainWindow* win) {
     TrackCaptionPopupMenu(win, systemMenu, r);
 }
 
+static Rect TabSearchFeedbackRect(Rect button, int size) {
+    int inset = (button.dy - size) / 2;
+    int x = IsUIRtl() ? button.Right() - inset - size : button.x + inset;
+    return {x, button.y + inset, size, size};
+}
+
 static int CaptionButtonAt(MainWindow* win, Point pt) {
     UnmirrorRtl(win->hwndFrame, pt);
     for (int i = CB_BTN_FIRST; i < CB_BTN_COUNT; i++) {
@@ -14367,7 +14382,7 @@ static int CaptionButtonAt(MainWindow* win, Point pt) {
 
 static Color CaptionBackgroundColor(MainWindow* win) {
     if (win && win->tabsInTitlebar) {
-        return IsLightColor(ThemeMainWindowBackgroundColor()) ? MkRgb(0xDD, 0xE3, 0xE9) : MkRgb(0x1F, 0x20, 0x23);
+        return ChromeStyle::Bar(IsLightColor(ThemeMainWindowBackgroundColor()));
     }
     return ThemeControlBackgroundColor();
 }
@@ -14425,221 +14440,972 @@ static void MenuBarAsPopupMenu(MainWindow* win, Rect btnRect) {
     DestroyMenu(popup);
 }
 
-static HBITMAP CreateMenuSpacerBitmap(int dx, int dy, bool withCheckmark, Color checkColor) {
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = dx;
-    bi.bmiHeader.biHeight = dy;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void* bits = nullptr;
-    HBITMAP hbmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!hbmp || !bits) {
-        return hbmp;
+struct TabSearchEntry {
+    Str title;
+    Str path;
+    WindowTab* tab = nullptr;
+    bool current = false;
+    bool heading = false;
+    ~TabSearchEntry() {
+        str::Free(title);
+        str::Free(path);
     }
-    memset(bits, 0, (size_t)dx * dy * 4);
+};
 
-    if (withCheckmark) {
-        HDC hdcMem = CreateCompatibleDC(nullptr);
-        HGDIOBJ hOld = SelectObject(hdcMem, hbmp);
-        {
-            Graphics gfx(hdcMem);
-            gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+constexpr int kTabSearchSearchId = 3;
+constexpr int kTabSearchClearId = 4;
 
-            u8 r, g, b;
-            UnpackColor(checkColor, r, g, b);
-            float strokeW = (float)DpiScale(18) / 10.0f;
-            Pen pen(Gdiplus::Color(255, r, g, b), strokeW);
-            pen.SetStartCap(Gdiplus::LineCapRound);
-            pen.SetEndCap(Gdiplus::LineCapRound);
-            pen.SetLineJoin(Gdiplus::LineJoinRound);
+struct TabSearchPopup {
+    HWND hwnd = nullptr;
+    HWND owner = nullptr;
+    HWND edit = nullptr;
+    HWND list = nullptr;
+    HWND listViewport = nullptr;
+    HWND empty = nullptr;
+    HWND searchButton = nullptr;
+    HWND clearButton = nullptr;
+    HWND tooltip = nullptr;
+    OverlayScrollbar* scrollbar = nullptr;
+    int dpi = 96;
+    bool light = true;
+    HBRUSH brush = nullptr;
+    HFONT font = nullptr;
+    HFONT detailFont = nullptr;
+    HICON fileIcon = nullptr;
+    Rect anchor;
+    Rect work;
+    int hovered = -1;
+    WStr tipText;
+    bool overflow = false;
+    int wheelRemainder = 0;
+    int scrollBatchDepth = 0;
+    bool imeComposing = false;
+    bool returnFocus = false;
+    bool escapeCleared = false;
+    Rect searchRect;
+#if IS_DEBUG
+    bool testOnly = false;
+    int nativeSamples = 0;
+    int nativeIntersections = 0;
+    int scrollSyncs = 0;
+#endif
+    Vec<TabSearchEntry*> entries;
+    Vec<TabSearchEntry*> visible;
+    TabSearchEntry* chosen = nullptr;
 
-            float cx = (float)dx / 2.0f;
-            float cy = (float)dy / 2.0f;
-            float w = (float)DpiScale(10) / 2.0f;
-            float h = (float)DpiScale(8) / 2.0f;
-            Gdiplus::PointF pts[3] = {
-                {cx - w, cy},
-                {cx - w * 0.3f, cy + h},
-                {cx + w, cy - h},
-            };
-            gfx.DrawLines(&pen, pts, 3);
+    int Px(int dip) { return DpiScaleByDpi(dpi, dip); }
+    Color Bg() {
+        return ChromeStyle::HighContrast() ? GetSysColor(COLOR_WINDOW) : (light ? kColWhite : MkRgb(0x29, 0x2A, 0x2D));
+    }
+    ~TabSearchPopup() {
+        wstr::Free(tipText);
+        for (auto* entry : entries) {
+            delete entry;
         }
-        SelectObject(hdcMem, hOld);
-        DeleteDC(hdcMem);
+        if (brush) {
+            DeleteObject(brush);
+        }
     }
-    return hbmp;
+};
+
+static Str TabSearchText(Str english, Str chinese) {
+    return str::EqI(trans::GetCurrentLangCode(), StrL("cn")) ? chinese : Tr(english);
 }
 
-static void ShowTabSearchMenu(MainWindow* win) {
-    HMENU popup = CreatePopupMenu();
+static void TabSearchSearchAction(TabSearchPopup* s, int action) {
+    if (action == kTabSearchClearId)
+        SetWindowTextW(s->edit, L"");
+    else
+        SendMessageW(s->hwnd, WM_COMMAND, MAKEWPARAM(1, EN_CHANGE), (LPARAM)s->edit);
+    SetFocus(s->edit);
+}
 
-    // Section 1: Open Tabs
-    AppendMenuW(popup, MF_STRING | MF_DISABLED | MF_GRAYED, 0, CWStrTemp(ToWStrTemp(Tr("Open Tabs"))));
+static LRESULT CALLBACK TabSearchEditProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp, UINT_PTR subclass,
+                                          DWORD_PTR data) {
+    auto* s = (TabSearchPopup*)data;
+    if (message == WM_IME_STARTCOMPOSITION) {
+        s->imeComposing = true;
+        SendMessageW(hwnd, EM_SETCUEBANNER, TRUE, (LPARAM)L"");
+    }
+    if (message == WM_IME_ENDCOMPOSITION) {
+        LRESULT result = DefSubclassProc(hwnd, message, wp, lp);
+        s->imeComposing = false;
+        SendMessageW(hwnd, EM_SETCUEBANNER, TRUE,
+                     (LPARAM)CWStrTemp(TabSearchText(StrL("Search file names or paths"), StrL("搜索文件名或路径"))));
+        return result;
+    }
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) InvalidateRect(s->hwnd, nullptr, FALSE);
+    if (message == WM_KEYUP && wp == VK_ESCAPE) s->escapeCleared = false;
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, TabSearchEditProc, subclass);
+    return DefSubclassProc(hwnd, message, wp, lp);
+}
 
+static void TabSearchAdd(TabSearchPopup* s, Str title, Str path, WindowTab* tab, bool current, bool heading = false) {
+    auto* entry = new TabSearchEntry;
+    entry->title = str::Dup(title);
+    entry->path = str::Dup(path);
+    entry->tab = tab;
+    entry->current = current;
+    entry->heading = heading;
+    VecAppend(s->entries, entry);
+}
+
+static Str TabSearchDisplayPath(Str path) {
+    if (str::StartsWithI(path, StrL("\\\\?\\UNC\\"))) {
+        return str::JoinTemp(StrL("\\\\"), Str(path.s + 8, len(path) - 8));
+    }
+    str::TrimPrefix(path, StrL("\\\\?\\"));
+    return path;
+}
+
+static void TabSearchSelect(TabSearchPopup* s, int index, int direction) {
+    int count = len(s->visible);
+    if (count == 0) {
+        return;
+    }
+    bool first = index <= 0;
+    index = std::max(0, std::min(index, count - 1));
+    for (; index >= 0 && index < count; index += direction) {
+        if (!s->visible[index]->heading) {
+            SendMessageW(s->list, LB_SETCURSEL, index, 0);
+            if (first) {
+                SendMessageW(s->list, LB_SETTOPINDEX, 0, 0);
+            }
+            return;
+        }
+    }
+}
+
+static void TabSearchMove(TabSearchPopup* s, int direction, int distance = 1) {
+    int selected = (int)SendMessageW(s->list, LB_GETCURSEL, 0, 0);
+    TabSearchSelect(s, selected + direction * distance, direction);
+}
+
+static int TabSearchRowHeight(TabSearchPopup* s, TabSearchEntry* entry, int index) {
+    return s->Px(entry->heading ? (index == 0 ? 20 : 28) : 44);
+}
+
+static void TabSearchHideTip(TabSearchPopup* s) {
+    s->hovered = -1;
+    if (s->tooltip) {
+        SendMessageW(s->tooltip, TTM_POP, 0, 0);
+    }
+}
+
+static void TabSearchSyncScroll(TabSearchPopup* s) {
+    if (!s->scrollbar || s->scrollBatchDepth > 0) {
+        return;
+    }
+#if IS_DEBUG
+    if (s->testOnly) s->scrollSyncs++;
+#endif
+    SCROLLINFO info{sizeof(info), SIF_ALL};
+    GetScrollInfo(s->list, SB_VERT, &info);
+    OverlayScrollbarSetInfo(s->scrollbar, &info, true);
+    OverlayScrollbarShow(s->scrollbar, s->overflow);
+    OverlayScrollbarUpdatePos(s->scrollbar);
+#if IS_DEBUG
+    if (s->testOnly) {
+        OverlayScrollbarHide(s->scrollbar);
+    }
+#endif
+}
+
+static void TabSearchLayout(TabSearchPopup* s) {
+    int contentHeight = 0;
+    for (int i = 0; i < len(s->visible); i++) {
+        contentHeight += TabSearchRowHeight(s, s->visible[i], i);
+    }
+    int pad = s->Px(12);
+    int editHeight = s->Px(32);
+    int gap = s->Px(8);
+    int frame = 2 * DpiGetSystemMetrics(SM_CYBORDER, s->dpi);
+    int width = std::min(s->Px(360), s->work.dx);
+    int height = std::min(std::min(s->Px(600), s->work.dy),
+                          2 * pad + editHeight + gap + std::max(s->Px(32), contentHeight) + frame);
+    int availableHeight = height - frame - 2 * pad - editHeight - gap;
+    if (contentHeight > availableHeight) {
+        // Native lists scroll by rows; fit the last page without an unused partial row.
+        int lastPageHeight = 0;
+        for (int i = len(s->visible) - 1; i >= 0; i--) {
+            int rowHeight = TabSearchRowHeight(s, s->visible[i], i);
+            if (lastPageHeight + rowHeight > availableHeight) break;
+            lastPageHeight += rowHeight;
+        }
+        if (lastPageHeight > 0) height -= availableHeight - lastPageHeight;
+    }
+    int x = std::max(s->work.x, std::min(s->anchor.x, s->work.Right() - width));
+    int y = std::max(s->work.y, std::min(s->anchor.Bottom() + s->Px(6), s->work.Bottom() - height));
+    SetWindowPos(s->hwnd, nullptr, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+    SetWindowRgn(s->hwnd, CreateRoundRectRgn(0, 0, width + 1, height + 1, s->Px(24), s->Px(24)), TRUE);
+    RECT client;
+    GetClientRect(s->hwnd, &client);
+    int listTop = pad + editHeight + gap;
+    int listHeight = std::max(1, (int)client.bottom - pad - listTop);
+    s->overflow = contentHeight > listHeight;
+    s->searchRect = {pad, pad, client.right - 2 * pad, editHeight};
+    int textHeight =
+        std::min(editHeight - s->Px(4), PlatformFontLineHeight(GetUserGuiFont(StrL("Microsoft YaHei"), s->Px(13))));
+    MoveWindow(s->edit, pad + s->Px(40), pad + (editHeight - textHeight) / 2, client.right - 2 * pad - s->Px(80),
+               textHeight, TRUE);
+    int button = s->Px(28);
+    int buttonInset = s->Px(8);
+    MoveWindow(s->searchButton, pad + buttonInset, pad + (editHeight - button) / 2, button, button, TRUE);
+    MoveWindow(s->clearButton, client.right - pad - buttonInset - button, pad + (editHeight - button) / 2, button,
+               button, TRUE);
+    SetWindowRgn(s->searchButton, CreateRoundRectRgn(0, 0, button + 1, button + 1, s->Px(16), s->Px(16)), TRUE);
+    SetWindowRgn(s->clearButton, CreateRoundRectRgn(0, 0, button + 1, button + 1, s->Px(16), s->Px(16)), TRUE);
+    ShowWindow(s->clearButton, GetWindowTextLengthW(s->edit) > 0 ? SW_SHOW : SW_HIDE);
+    int listWidth = client.right - pad - s->Px(2);
+    MoveWindow(s->listViewport, pad, listTop, listWidth, listHeight, TRUE);
+    int nativeWidth = std::max(GetSystemMetrics(SM_CXVSCROLL), DpiGetSystemMetrics(SM_CXVSCROLL, s->dpi));
+    // Keep the native nonclient scrollbar outside the clipped viewport, including during scrolling.
+    MoveWindow(s->list, 0, 0, listWidth + nativeWidth, listHeight, TRUE);
+    MoveWindow(s->empty, pad, listTop, client.right - 2 * pad, s->Px(32), TRUE);
+    TabSearchSyncScroll(s);
+}
+
+static void TabSearchFilter(TabSearchPopup* s) {
+    TabSearchHideTip(s);
+    int n = GetWindowTextLengthW(s->edit);
+    WCHAR* value = AllocArray<WCHAR>((size_t)n + 1);
+    GetWindowTextW(s->edit, value, n + 1);
+    Str query = ToUtf8Temp(WStr(value));
+    SendMessageW(s->list, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(s->list, LB_RESETCONTENT, 0, 0);
+    VecReset(s->visible);
+    auto append = [&](TabSearchEntry* entry) {
+        VecAppend(s->visible, entry);
+        int index = (int)SendMessageW(s->list, LB_ADDSTRING, 0, (LPARAM)CWStrTemp(entry->title));
+        if (index >= 0) {
+            SendMessageW(s->list, LB_SETITEMDATA, index, (LPARAM)entry);
+            SendMessageW(s->list, LB_SETITEMHEIGHT, index, TabSearchRowHeight(s, entry, index));
+        }
+    };
+    TabSearchEntry* heading = nullptr;
+    for (auto* entry : s->entries) {
+        if (entry->heading) {
+            heading = entry;
+            continue;
+        }
+        if (len(query) > 0 && !str::ContainsI(entry->title, query) && !str::ContainsI(entry->path, query)) {
+            continue;
+        }
+        if (heading) {
+            append(heading);
+            heading = nullptr;
+        }
+        append(entry);
+    }
+    free(value);
+    TabSearchLayout(s);
+    TabSearchMove(s, 1);
+    ShowWindow(s->empty, len(s->visible) == 0 ? SW_SHOW : SW_HIDE);
+    SendMessageW(s->list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(s->list, nullptr, TRUE);
+}
+
+static void TabSearchAccept(TabSearchPopup* s) {
+    int index = (int)SendMessageW(s->list, LB_GETCURSEL, 0, 0);
+    if (index < 0 || index >= len(s->visible) || s->visible[index]->heading) {
+        return;
+    }
+    s->chosen = s->visible[index];
+    DestroyWindow(s->hwnd);
+}
+
+static bool TabSearchKey(TabSearchPopup* s, WPARAM key) {
+    HWND focused = GetFocus();
+    if (key == VK_RETURN && (focused == s->searchButton || focused == s->clearButton)) {
+        SendMessageW(focused, BM_CLICK, 0, 0);
+        return true;
+    }
+    if (s->imeComposing) return false;
+    if (key == VK_ESCAPE) {
+        if (s->escapeCleared) return true;
+        if (GetWindowTextLengthW(s->edit) > 0) {
+            s->escapeCleared = true;
+            TabSearchSearchAction(s, kTabSearchClearId);
+        } else {
+            s->returnFocus = true;
+            DestroyWindow(s->hwnd);
+        }
+    } else if (key == VK_TAB) {
+        HWND order[] = {s->searchButton, s->edit, s->clearButton, s->list};
+        int index = 0;
+        for (int i = 0; i < dimof(order); i++)
+            if (order[i] == focused) index = i;
+        int direction = (GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
+        do {
+            index = (index + direction + dimof(order)) % dimof(order);
+        } while (order[index] == s->clearButton && GetWindowTextLengthW(s->edit) == 0);
+        SetFocus(order[index]);
+    } else if (key == VK_RETURN) {
+        TabSearchAccept(s);
+    } else if (key == VK_UP || key == VK_DOWN) {
+        TabSearchMove(s, key == VK_UP ? -1 : 1);
+    } else if (key == VK_HOME || key == VK_END) {
+        bool first = key == VK_HOME;
+        TabSearchSelect(s, first ? 0 : len(s->visible) - 1, first ? 1 : -1);
+    } else if (key == VK_PRIOR || key == VK_NEXT) {
+        RECT bounds;
+        GetClientRect(s->list, &bounds);
+        int distance = std::max(1, (int)bounds.bottom / s->Px(44));
+        TabSearchMove(s, key == VK_PRIOR ? -1 : 1, distance);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static LRESULT CALLBACK TabSearchListProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* s = (TabSearchPopup*)data;
+    if (msg == WM_MOUSEWHEEL) {
+        TabSearchHideTip(s);
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        s->wheelRemainder += GET_WHEEL_DELTA_WPARAM(wp);
+        int steps = s->wheelRemainder / WHEEL_DELTA;
+        s->wheelRemainder %= WHEEL_DELTA;
+        UINT code = steps > 0 ? (lines == WHEEL_PAGESCROLL ? SB_PAGEUP : SB_LINEUP)
+                              : (lines == WHEEL_PAGESCROLL ? SB_PAGEDOWN : SB_LINEDOWN);
+        int count = abs(steps) * (lines == WHEEL_PAGESCROLL ? 1 : (int)lines);
+        if (count == 0) {
+            return 0;
+        }
+        s->scrollBatchDepth++;
+        for (int i = 0; i < count; i++) {
+            SendMessageW(hwnd, WM_VSCROLL, MAKEWPARAM(code, 0), 0);
+        }
+        s->scrollBatchDepth--;
+        TabSearchSyncScroll(s);
+        return 0;
+    }
+    if (msg == WM_LBUTTONUP) {
+        LRESULT hit = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, lp);
+        RECT row;
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (HIWORD(hit) == 0 && SendMessageW(hwnd, LB_GETITEMRECT, LOWORD(hit), (LPARAM)&row) != LB_ERR &&
+            PtInRect(&row, pt)) {
+            SendMessageW(hwnd, LB_SETCURSEL, LOWORD(hit), 0);
+            PostMessageW(s->hwnd, WM_APP + 41, 0, 0);
+        }
+        return 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tracking);
+        LRESULT hit = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, lp);
+        int index = LOWORD(hit);
+        RECT row;
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (HIWORD(hit) == 0 && index < len(s->visible) && !s->visible[index]->heading &&
+            SendMessageW(hwnd, LB_GETITEMRECT, index, (LPARAM)&row) != LB_ERR && PtInRect(&row, pt)) {
+            if ((int)SendMessageW(hwnd, LB_GETCURSEL, 0, 0) != index) {
+                int top = (int)SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0);
+                s->scrollBatchDepth++;
+                SendMessageW(hwnd, LB_SETCURSEL, index, 0);
+                // Hover must not scroll a partially visible row into view.
+                if ((int)SendMessageW(hwnd, LB_GETTOPINDEX, 0, 0) != top) {
+                    SendMessageW(hwnd, LB_SETTOPINDEX, top, 0);
+                }
+                s->scrollBatchDepth--;
+                TabSearchSyncScroll(s);
+            }
+            if (s->hovered != index) {
+                TabSearchHideTip(s);
+                s->hovered = index;
+                wstr::Free(s->tipText);
+                auto* entry = s->visible[index];
+                Str fullText = len(entry->path) > 0 ? TabSearchDisplayPath(entry->path) : entry->title;
+                s->tipText = wstr::Dup(ToWStrTemp(fullText));
+            }
+        } else {
+            TabSearchHideTip(s);
+        }
+    }
+    if (msg == WM_MOUSELEAVE || msg == WM_MOUSEWHEEL || msg == WM_VSCROLL || msg == WM_LBUTTONDOWN) {
+        TabSearchHideTip(s);
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, TabSearchListProc, id);
+    }
+    LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+#if IS_DEBUG
+    if (s->testOnly && (msg == WM_VSCROLL || msg == LB_SETCURSEL || msg == LB_SETTOPINDEX || msg == WM_SIZE ||
+                        msg == WM_NCPAINT || msg == LB_RESETCONTENT || msg == LB_ADDSTRING)) {
+        SCROLLBARINFO bar{sizeof(bar)};
+        RECT clip;
+        GetClientRect(s->listViewport, &clip);
+        MapWindowPoints(s->listViewport, nullptr, (POINT*)&clip, 2);
+        RECT intersection;
+        bool visible = GetScrollBarInfo(hwnd, OBJID_VSCROLL, &bar) &&
+                       !(bar.rgstate[0] & (STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN));
+        s->nativeSamples++;
+        if (visible && IntersectRect(&intersection, &bar.rcScrollBar, &clip)) s->nativeIntersections++;
+    }
+#endif
+    if (msg == WM_MOUSEWHEEL || msg == WM_VSCROLL || msg == WM_KEYDOWN || msg == LB_SETCURSEL ||
+        msg == LB_SETTOPINDEX) {
+        TabSearchSyncScroll(s);
+    }
+    return result;
+}
+
+static LRESULT CALLBACK TabSearchViewportProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    auto* s = (TabSearchPopup*)data;
+    if (msg == WM_DRAWITEM || msg == WM_MEASUREITEM || msg == WM_CTLCOLORLISTBOX || msg == WM_COMMAND ||
+        msg == WM_NOTIFY)
+        return SendMessageW(s->hwnd, msg, wp, lp);
+    if (msg == WM_ERASEBKGND) {
+        RECT rect;
+        GetClientRect(hwnd, &rect);
+        FillRect((HDC)wp, &rect, s->brush);
+        return 1;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, TabSearchViewportProc, id);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK TabSearchWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* s = (TabSearchPopup*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        s = (TabSearchPopup*)((CREATESTRUCTW*)lp)->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)s);
+        s->hwnd = hwnd;
+    }
+    if (!s) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT paint;
+            BeginPaint(hwnd, &paint);
+            FillRect(paint.hdc, &paint.rcPaint, s->brush);
+            Gfx* gfx = GfxCreate(paint.hdc);
+            HWND focused = GetFocus();
+            bool active = focused == s->edit || focused == s->searchButton || focused == s->clearButton;
+            Color border = s->light ? (active ? MkRgb(170, 184, 200) : MkRgb(216, 220, 225))
+                                    : (active ? MkRgb(120, 136, 153) : MkRgb(80, 86, 95));
+            int stroke = std::max(1, s->Px(1));
+            Rect inner{s->searchRect.x + stroke, s->searchRect.y + stroke, s->searchRect.dx - 2 * stroke,
+                       s->searchRect.dy - 2 * stroke};
+            gfx->FillRoundedRect(s->searchRect, s->Px(24), border);
+            gfx->FillRoundedRect(inner, std::max(0, s->Px(24) - 2 * stroke), s->Bg());
+            delete gfx;
+            EndPaint(hwnd, &paint);
+            return 0;
+        }
+        case WM_LBUTTONDOWN:
+            if (s->searchRect.Contains({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)})) {
+                SetFocus(s->edit);
+                return 0;
+            }
+            break;
+        case WM_KEYUP:
+            if (wp == VK_ESCAPE) s->escapeCleared = false;
+            break;
+        case WM_KEYDOWN:
+            if (TabSearchKey(s, wp)) {
+                return 0;
+            }
+            break;
+        case WM_DESTROY:
+            OverlayScrollbarDestroy(s->scrollbar);
+            s->scrollbar = nullptr;
+            return 0;
+        case WM_ACTIVATE:
+            if (LOWORD(wp) == WA_INACTIVE) {
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        case WM_DPICHANGED:
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_APP + 41:
+            TabSearchAccept(s);
+            return 0;
+        case WM_COMMAND:
+            if ((HWND)lp == s->edit && HIWORD(wp) == EN_CHANGE) {
+                TabSearchFilter(s);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else if ((HWND)lp == s->searchButton || (HWND)lp == s->clearButton) {
+                if (HIWORD(wp) == BN_CLICKED)
+                    TabSearchSearchAction(s, LOWORD(wp));
+                else
+                    InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        case WM_MEASUREITEM: {
+            auto* mi = (MEASUREITEMSTRUCT*)lp;
+            // LBS_HASSTRINGS supplies text here; set the actual row height after insertion.
+            mi->itemHeight = s->Px(44);
+            return TRUE;
+        }
+        case WM_NOTIFY: {
+            auto* notification = (NMHDR*)lp;
+            if (notification->hwndFrom == s->tooltip && notification->code == TTN_GETDISPINFOW) {
+                auto* tip = (NMTTDISPINFOW*)lp;
+                if (notification->idFrom == (UINT_PTR)s->searchButton) {
+                    tip->lpszText = CWStrTemp(TabSearchText(StrL("Search"), StrL("搜索")));
+                } else if (notification->idFrom == (UINT_PTR)s->clearButton) {
+                    tip->lpszText = CWStrTemp(TabSearchText(StrL("Clear search"), StrL("清除搜索")));
+                } else {
+                    tip->lpszText = s->hovered >= 0 ? const_cast<WCHAR*>(s->tipText.s) : const_cast<WCHAR*>(L"");
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_DRAWITEM: {
+            auto* di = (DRAWITEMSTRUCT*)lp;
+            if (di->CtlType == ODT_BUTTON && (di->CtlID == kTabSearchSearchId || di->CtlID == kTabSearchClearId)) {
+                Gfx* gfx = GfxCreate(di->hDC);
+                Rect rect{di->rcItem.left, di->rcItem.top, di->rcItem.right - di->rcItem.left,
+                          di->rcItem.bottom - di->rcItem.top};
+                Color foreground = ChromeStyle::Text(s->light);
+                bool focused = (di->itemState & ODS_FOCUS) != 0;
+                bool pressed = (di->itemState & ODS_SELECTED) != 0;
+                Color background = pressed   ? ChromeStyle::Overlay(s->Bg(), foreground, 30)
+                                   : focused ? ChromeStyle::Overlay(s->Bg(), foreground, 15)
+                                             : s->Bg();
+                gfx->FillRect(rect, s->Bg());
+                gfx->FillRoundedRect(rect, s->Px(16), background);
+                const char* icon = di->CtlID == kTabSearchSearchId ? gIconSearch : gIconClose;
+                Pixmap* image = GetCachedPixmapForSvg(Str(icon), s->Px(16), s->Px(16), foreground);
+                if (image)
+                    gfx->DrawPixmap(image, {rect.x + (rect.dx - s->Px(16)) / 2, rect.y + (rect.dy - s->Px(16)) / 2,
+                                            s->Px(16), s->Px(16)});
+                delete gfx;
+                return TRUE;
+            }
+            if (di->itemID == (UINT)-1) {
+                return TRUE;
+            }
+            auto* entry = (TabSearchEntry*)di->itemData;
+            if (!entry) {
+                return TRUE;
+            }
+            Color fg = ChromeStyle::Text(s->light);
+            Color bg = s->Bg();
+            if (entry->current && !entry->heading) {
+                bg = ChromeStyle::Overlay(bg, fg, 0x24);
+            } else if ((di->itemState & ODS_SELECTED) && !entry->heading) {
+                bg = ChromeStyle::Overlay(bg, fg, 0x16);
+            }
+            HBRUSH brush = CreateSolidBrush(bg);
+            FillRect(di->hDC, &di->rcItem, brush);
+            DeleteObject(brush);
+            SetBkMode(di->hDC, TRANSPARENT);
+            SetTextColor(di->hDC, fg);
+            SelectObject(di->hDC, s->font);
+            RECT r = di->rcItem;
+            RECT viewport;
+            GetClientRect(s->listViewport, &viewport);
+            r.right = std::min(r.right, viewport.right);
+            r.left += s->Px(8);
+            r.right -= s->Px(8);
+            if (entry->heading) {
+                SelectObject(di->hDC, s->detailFont);
+                if (di->itemID != 0) {
+                    r.top += s->Px(8);
+                }
+                SetTextColor(di->hDC, ChromeStyle::Overlay(bg, fg, 180));
+                DrawTextW(di->hDC, CWStrTemp(entry->title), -1, &r,
+                          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                return TRUE;
+            }
+            RECT icon = r;
+            icon.right = icon.left + s->Px(16);
+            DrawIconEx(di->hDC, icon.left, (icon.top + icon.bottom - s->Px(16)) / 2, s->fileIcon, s->Px(16), s->Px(16),
+                       0, nullptr, DI_NORMAL);
+            r.left += s->Px(24);
+            r.right -= s->Px(12);
+            if (len(entry->path) > 0) {
+                RECT title = r;
+                title.bottom = title.top + s->Px(24);
+                DrawTextW(di->hDC, CWStrTemp(entry->title), -1, &title,
+                          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                r.top += s->Px(23);
+                SelectObject(di->hDC, s->detailFont);
+                SetTextColor(di->hDC, ChromeStyle::Overlay(bg, fg, 180));
+                DrawTextW(di->hDC, CWStrTemp(TabSearchDisplayPath(entry->path)), -1, &r,
+                          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            } else {
+                DrawTextW(di->hDC, CWStrTemp(entry->title), -1, &r,
+                          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            }
+            return TRUE;
+        }
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORLISTBOX:
+            SetTextColor((HDC)wp, ChromeStyle::Text(s->light));
+            SetBkColor((HDC)wp, s->Bg());
+            return (LRESULT)s->brush;
+        case WM_ERASEBKGND: {
+            RECT r;
+            GetClientRect(hwnd, &r);
+            FillRect((HDC)wp, &r, s->brush);
+            return 1;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static bool CreateTabSearchPopup(TabSearchPopup* s, MainWindow* win) {
+    s->owner = win->hwndFrame;
+    s->dpi = DpiGetForHwnd(s->owner);
+    s->light = IsLightColor(ThemeMainWindowBackgroundColor());
+    s->brush = CreateSolidBrush(s->Bg());
+    s->font = GetUserGuiFont(StrL("Microsoft YaHei"), s->Px(13))->GetHFont();
+    s->detailFont = GetUserGuiFont(StrL("Microsoft YaHei"), s->Px(12))->GetHFont();
+    s->fileIcon =
+        (HICON)LoadImageW(GetInstance(), MAKEINTRESOURCEW(GetAppIconID()), IMAGE_ICON, s->Px(16), s->Px(16), LR_SHARED);
+    TabSearchAdd(s, TabSearchText(StrL("Open Tabs"), StrL("当前标签页")), {}, nullptr, false, true);
     auto tabs = win->Tabs();
-    int nTabs = len(tabs);
-    constexpr UINT_PTR kOpenTabBase = 1000;
-    constexpr UINT_PTR kRecentBase = 2000;
-
-    for (int i = 0; i < nTabs; i++) {
-        WindowTab* tab = tabs[i];
+    for (auto* tab : tabs) {
         Str title = tab->GetTabTitle();
         if (len(title) == 0) {
             title = path::GetBaseNameTemp(tab->filePath);
         }
         if (len(title) == 0) {
-            title = StrL("Untitled");
+            title = Tr("Untitled");
         }
-        const int kMaxRunes = 70;
-        TempStr shortTitle = ShortenStringUtf8InTheMiddleTemp(title, kMaxRunes);
-        TempStr safeTitle = MenuToSafeStringTemp(shortTitle);
-        UINT flags = MF_STRING;
-        if (tab == win->CurrentTab()) {
-            flags |= MF_CHECKED;
-        }
-        AppendMenuW(popup, flags, kOpenTabBase + (UINT_PTR)i, CWStrTemp(ToWStrTemp(safeTitle)));
+        TabSearchAdd(s, title, tab->filePath, tab, tab == win->CurrentTab());
     }
-
-    AppendMenuW(popup, MF_SEPARATOR, 0, nullptr);
-
-    // Section 2: Recently Closed
-    AppendMenuW(popup, MF_STRING | MF_DISABLED | MF_GRAYED, 0, CWStrTemp(ToWStrTemp(Tr("Recently Closed"))));
-
-    StrVec recentCandidates;
-    FileHistoryGetRecentlyClosed(recentCandidates, 15);
-
-    Vec<FileState*> historyStates;
-    FileHistoryGetRecentlyOpenedOrder(historyStates);
-    for (FileState* fs : historyStates) {
-        if (len(recentCandidates) >= 20) {
+    TabSearchAdd(s, TabSearchText(StrL("Recently Closed"), StrL("最近关闭")), {}, nullptr, false, true);
+    StrVec recent;
+    FileHistoryGetRecentlyClosed(recent, 15);
+    Vec<FileState*> history;
+    FileHistoryGetRecentlyOpenedOrder(history);
+    for (auto* fs : history) {
+        if (len(recent) >= 20) {
             break;
         }
-        if (!fs || len(fs->filePath) == 0 || fs->isMissing) {
-            continue;
+        if (fs && !fs->isMissing && len(fs->filePath) > 0 && !recent.Contains(fs->filePath)) {
+            recent.Append(fs->filePath);
         }
-        if (recentCandidates.Contains(fs->filePath)) {
-            continue;
-        }
-        recentCandidates.Append(fs->filePath);
     }
-
-    StrVec filteredRecent;
-    for (int i = 0; i < len(recentCandidates); i++) {
-        Str p = recentCandidates[i];
-        if (!file::Exists(p)) {
+    int recentCount = 0;
+    for (Str recentPath : recent) {
+        if (!file::Exists(recentPath)) {
             continue;
         }
-        Str pBase = path::GetBaseNameTemp(p);
-        bool isOpen = false;
-        for (int t = 0; t < nTabs; t++) {
-            Str tabPath = tabs[t]->filePath;
-            if (len(tabPath) == 0 && tabs[t]->ctrl) {
-                tabPath = tabs[t]->ctrl->GetFilePath();
-            }
-            Str tabTitle = tabs[t]->GetTabTitle();
-            if (str::EqI(tabTitle, pBase)) {
-                isOpen = true;
+        bool open = false;
+        for (auto* tab : tabs) {
+            if (len(tab->filePath) > 0 && path::IsSame(tab->filePath, recentPath)) {
+                open = true;
                 break;
             }
-            if (len(tabPath) > 0) {
-                if (path::IsSame(tabPath, p) || str::EqI(tabPath, p) ||
-                    str::EqI(path::GetBaseNameTemp(tabPath), pBase)) {
-                    isOpen = true;
-                    break;
-                }
+        }
+        if (!open) {
+            TabSearchAdd(s, path::GetBaseNameTemp(recentPath), recentPath, nullptr, false);
+            if (++recentCount >= 12) {
+                break;
             }
         }
-        if (isOpen) {
-            continue;
+    }
+    static const WCHAR* className = L"SumatraXTabSearch";
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = TabSearchWndProc;
+    wc.hInstance = GetInstance();
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = className;
+    RegisterClassW(&wc);
+    s->anchor = HwndMapLtrClientRectToScreen(s->owner, win->captionBtn[CB_SYSTEM_MENU].rect);
+    int buttonSize = std::min(s->Px(ChromeStyle::feedbackSize), s->anchor.dy - s->Px(4));
+    Rect feedback = TabSearchFeedbackRect(s->anchor, buttonSize);
+    s->anchor.x = feedback.x;
+    s->anchor.dx = feedback.dx;
+    s->work = GetWorkAreaRect(s->anchor, s->owner);
+    int width = std::min(s->Px(360), s->work.dx);
+    int height = std::min(s->Px(600), s->work.dy);
+    int x = s->work.x;
+    int y = s->work.y;
+    HWND popup = CreateWindowExW(WS_EX_TOOLWINDOW, className, L"Search tabs", WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, x,
+                                 y, width, height, s->owner, nullptr, GetInstance(), s);
+    if (!popup) {
+        return false;
+    }
+    auto corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    SetWindowRgn(popup, CreateRoundRectRgn(0, 0, width + 1, height + 1, s->Px(24), s->Px(24)), TRUE);
+    RECT client;
+    GetClientRect(popup, &client);
+    int pad = s->Px(12);
+    int editHeight = s->Px(32);
+    s->edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, pad, pad,
+                              client.right - 2 * pad, editHeight, popup, (HMENU)1, GetInstance(), nullptr);
+    s->searchButton = CreateWindowExW(0, L"BUTTON", CWStrTemp(TabSearchText(StrL("Search"), StrL("搜索"))),
+                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, 0, 0, 1, 1, popup,
+                                      (HMENU)(INT_PTR)kTabSearchSearchId, GetInstance(), nullptr);
+    s->clearButton = CreateWindowExW(0, L"BUTTON", CWStrTemp(TabSearchText(StrL("Clear search"), StrL("清除搜索"))),
+                                     WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, 0, 0, 1, 1, popup,
+                                     (HMENU)(INT_PTR)kTabSearchClearId, GetInstance(), nullptr);
+    s->listViewport = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 1, 1, popup,
+                                      nullptr, GetInstance(), nullptr);
+    SetWindowSubclass(s->listViewport, TabSearchViewportProc, 1, (DWORD_PTR)s);
+    s->list = CreateWindowExW(0, L"LISTBOX", L"Tabs",
+                              WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_OWNERDRAWVARIABLE |
+                                  LBS_NOINTEGRALHEIGHT | LBS_NOTIFY | LBS_HASSTRINGS,
+                              pad, pad + editHeight + s->Px(8), client.right - 2 * pad,
+                              client.bottom - 2 * pad - editHeight - s->Px(8), s->listViewport, (HMENU)2, GetInstance(),
+                              nullptr);
+    s->empty = CreateWindowExW(0, L"STATIC", CWStrTemp(TabSearchText(StrL("No results"), StrL("未找到结果"))),
+                               WS_CHILD | SS_CENTER, pad, 2 * pad + editHeight, client.right - 2 * pad, s->Px(32),
+                               popup, nullptr, GetInstance(), nullptr);
+    if (!s->edit || !s->searchButton || !s->clearButton || !s->listViewport || !s->list || !s->empty) {
+        DestroyWindow(popup);
+        return false;
+    }
+    SendMessageW(s->edit, WM_SETFONT, (WPARAM)s->font, TRUE);
+    SendMessageW(s->edit, EM_SETLIMITTEXT, 512, 0);
+    SendMessageW(s->empty, WM_SETFONT, (WPARAM)s->font, TRUE);
+    SendMessageW(s->edit, EM_SETCUEBANNER, TRUE,
+                 (LPARAM)CWStrTemp(TabSearchText(StrL("Search file names or paths"), StrL("搜索文件名或路径"))));
+    SendMessageW(s->edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(s->Px(2), s->Px(2)));
+    SetWindowSubclass(s->edit, TabSearchEditProc, 1, (DWORD_PTR)s);
+    s->tooltip =
+        CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT,
+                        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, popup, nullptr, GetInstance(), nullptr);
+    if (s->tooltip) {
+        TOOLINFOW tool{};
+        tool.cbSize = sizeof(tool);
+        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS | TTF_TRANSPARENT;
+        tool.hwnd = popup;
+        tool.uId = (UINT_PTR)s->list;
+        tool.lpszText = LPSTR_TEXTCALLBACKW;
+        SendMessageW(s->tooltip, TTM_ADDTOOLW, 0, (LPARAM)&tool);
+        HWND buttons[] = {s->searchButton, s->clearButton};
+        for (HWND button : buttons) {
+            tool.uId = (UINT_PTR)button;
+            SendMessageW(s->tooltip, TTM_ADDTOOLW, 0, (LPARAM)&tool);
         }
-        filteredRecent.Append(p);
-        if (len(filteredRecent) >= 12) {
+        SendMessageW(s->tooltip, TTM_SETMAXTIPWIDTH, 0, s->Px(500));
+        SendMessageW(s->tooltip, WM_SETFONT, (WPARAM)s->detailFont, TRUE);
+    }
+    SetWindowSubclass(s->list, TabSearchListProc, 1, (DWORD_PTR)s);
+    s->scrollbar = OverlayScrollbarCreate(s->list, OverlayScrollbar::Type::Vert, OverlayScrollbar::Mode::Popup);
+    s->scrollbar->hwndViewport = s->listViewport;
+    s->scrollbar->popupHitDip = 8;
+    s->scrollbar->popupTrackColor = s->Bg();
+    Color tint = MkRgb(140, 149, 159);
+    s->scrollbar->popupThumbColor = ChromeStyle::Overlay(s->Bg(), tint, 82);
+    s->scrollbar->popupHoverColor = ChromeStyle::Overlay(s->Bg(), tint, 140);
+    s->scrollbar->popupDragColor = ChromeStyle::Overlay(s->Bg(), tint, 178);
+    TabSearchFilter(s);
+    return true;
+}
+
+static void ShowTabSearchMenu(MainWindow* win) {
+    TabSearchPopup state;
+    auto* s = &state;
+    if (!CreateTabSearchPopup(s, win)) {
+        return;
+    }
+    HWND popup = s->hwnd;
+    ShowWindow(popup, SW_SHOW);
+    SetForegroundWindow(popup);
+    SetFocus(s->edit);
+    MSG message;
+    while (IsWindow(popup)) {
+        int result = GetMessageW(&message, nullptr, 0, 0);
+        if (result <= 0) {
+            if (result == 0) {
+                PostQuitMessage((int)message.wParam);
+            }
             break;
         }
+        if (message.message == WM_KEYUP && message.wParam == VK_ESCAPE) s->escapeCleared = false;
+        if (message.message == WM_KEYDOWN && (message.hwnd == popup || IsChild(popup, message.hwnd)) &&
+            TabSearchKey(s, message.wParam)) {
+            continue;
+        }
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
     }
-
-    if (len(filteredRecent) == 0) {
-        AppendMenuW(popup, MF_STRING | MF_DISABLED | MF_GRAYED, 0, CWStrTemp(ToWStrTemp(Tr("(None)"))));
-    } else {
-        for (int i = 0; i < len(filteredRecent); i++) {
-            Str p = filteredRecent[i];
-            Str baseName = path::GetBaseNameTemp(p);
-            if (len(baseName) == 0) {
-                baseName = p;
+    if (IsWindow(popup)) {
+        DestroyWindow(popup);
+    }
+    auto* owner = FindMainWindowByHwnd(s->owner);
+    if (!s->chosen || !owner) {
+        if (s->returnFocus && owner) HwndSetFocus(owner->hwndFrame);
+        return;
+    }
+    SetForegroundWindow(s->owner);
+    if (s->chosen->tab) {
+        auto current = owner->Tabs();
+        for (int i = 0; i < len(current); i++) {
+            if (current[i] == s->chosen->tab) {
+                TabsSelect(owner, i);
+                break;
             }
-            const int kMaxRunes = 70;
-            TempStr shortName = ShortenStringUtf8InTheMiddleTemp(baseName, kMaxRunes);
-            TempStr safeName = MenuToSafeStringTemp(shortName);
-            AppendMenuW(popup, MF_STRING, kRecentBase + (UINT_PTR)i, CWStrTemp(ToWStrTemp(safeName)));
         }
-    }
-
-    // Set custom checkmark spacer bitmaps to give comfortable, touch-friendly item height on clickable items
-    int dxSpacer = DpiScale(20);
-    int dySpacer = DpiScale(26);
-    HBITMAP hbmpChecked = CreateMenuSpacerBitmap(dxSpacer, dySpacer, true, ThemeWindowTextColor());
-    HBITMAP hbmpUnchecked = CreateMenuSpacerBitmap(dxSpacer, dySpacer, false, ThemeWindowTextColor());
-    int itemCount = GetMenuItemCount(popup);
-    for (int i = 0; i < itemCount; i++) {
-        MENUITEMINFOW mii{};
-        mii.cbSize = sizeof(mii);
-        mii.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID;
-        if (!GetMenuItemInfoW(popup, (uint)i, TRUE, &mii)) {
-            continue;
-        }
-        if (mii.fType & MFT_SEPARATOR) {
-            continue;
-        }
-        if ((mii.fState & (MFS_DISABLED | MFS_GRAYED)) || mii.wID < kOpenTabBase) {
-            continue;
-        }
-        mii.fMask = MIIM_CHECKMARKS;
-        mii.hbmpChecked = hbmpChecked;
-        mii.hbmpUnchecked = hbmpUnchecked;
-        SetMenuItemInfoW(popup, (uint)i, TRUE, &mii);
-    }
-
-    Rect btnRect = win->captionBtn[CB_SYSTEM_MENU].rect;
-    Rect rs = HwndMapLtrClientRectToScreen(win->hwndFrame, btnRect);
-    TPMPARAMS tpm{};
-    tpm.cbSize = sizeof(TPMPARAMS);
-    tpm.rcExclude = ToRECT(rs);
-
-    uint flags = TPM_LEFTALIGN | TPM_TOPALIGN | TPM_VERTICAL | TPM_RETURNCMD;
-    int x = rs.x;
-    int y = rs.y + rs.dy;
-    if (IsUIRtl()) {
-        x = rs.x + rs.dx;
-        flags = TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_VERTICAL | TPM_LAYOUTRTL | TPM_RETURNCMD;
-    }
-
-    MarkMenuOwnerDraw(popup);
-    int chosen = (int)TrackPopupMenuEx(popup, flags, x, y, win->hwndFrame, &tpm);
-    FreeMenuOwnerDrawInfoData(popup);
-    DestroyMenu(popup);
-
-    if (hbmpChecked) {
-        DeleteObject(hbmpChecked);
-    }
-    if (hbmpUnchecked) {
-        DeleteObject(hbmpUnchecked);
-    }
-
-    if (chosen >= (int)kOpenTabBase && chosen < (int)kRecentBase) {
-        int tabIdx = chosen - (int)kOpenTabBase;
-        TabsSelect(win, tabIdx);
-    } else if (chosen >= (int)kRecentBase) {
-        int recentIdx = chosen - (int)kRecentBase;
-        if (recentIdx >= 0 && recentIdx < len(filteredRecent)) {
-            Str p = filteredRecent[recentIdx];
-            LoadArgs args(p, win);
-            args.showWin = true;
-            LoadDocument(&args);
-        }
+    } else {
+        LoadArgs args(s->chosen->path, owner);
+        args.showWin = true;
+        LoadDocument(&args);
     }
 }
+
+#if IS_DEBUG
+static TabSearchPopup* gTestTabSearchPopup = nullptr;
+
+TempStr TabSearchResultTemp(Str action, Str argument, int value, int* exitCodeOut) {
+    str::Builder out;
+    auto finish = [&](int code) -> TempStr {
+        if (exitCodeOut) *exitCodeOut = code;
+        return ToStrTemp(out);
+    };
+    if (!gCli || !gCli->forTesting || len(gCli->appdataDir) == 0) {
+        out.Append(StrL("ERROR requires -for-testing and isolated -appdata\n"));
+        return finish(1);
+    }
+    if (str::Eq(action, StrL("open")) || str::Eq(action, StrL("close"))) {
+        if (gTestTabSearchPopup) {
+            if (IsWindow(gTestTabSearchPopup->hwnd)) DestroyWindow(gTestTabSearchPopup->hwnd);
+            delete gTestTabSearchPopup;
+            gTestTabSearchPopup = nullptr;
+        }
+        if (str::Eq(action, StrL("open"))) {
+            if (len(gWindows) == 0 || !gWindows[0]) {
+                out.Append(StrL("NOTREADY no-main-window\n"));
+                return finish(2);
+            }
+            auto* popup = new TabSearchPopup;
+            popup->testOnly = true;
+            if (!CreateTabSearchPopup(popup, gWindows[0])) {
+                if (IsWindow(popup->hwnd)) DestroyWindow(popup->hwnd);
+                delete popup;
+                out.Append(StrL("ERROR popup-creation-failed\n"));
+                return finish(1);
+            }
+            gTestTabSearchPopup = popup;
+        }
+    }
+    auto* s = gTestTabSearchPopup;
+    bool open = s && IsWindow(s->hwnd);
+    if (!open) {
+        out.Append(StrL("open=0\n"));
+        return finish(0);
+    }
+    if (str::Eq(action, StrL("query"))) {
+        SetWindowTextW(s->edit, CWStrTemp(argument));
+    } else if (str::Eq(action, StrL("button"))) {
+        HWND button = str::Eq(argument, StrL("clear")) ? s->clearButton : s->searchButton;
+        if (!(GetWindowLongPtrW(button, GWL_STYLE) & WS_VISIBLE)) {
+            out.Append(StrL("ERROR button-not-visible\n"));
+            return finish(1);
+        }
+        SendMessageW(button, BM_CLICK, 0, 0);
+    } else if (str::Eq(action, StrL("wheel"))) {
+        SendMessageW(s->list, WM_MOUSEWHEEL, MAKEWPARAM(0, (short)value), 0);
+    } else if (str::Eq(action, StrL("scroll"))) {
+        UINT code = SB_ENDSCROLL;
+        if (str::Eq(argument, StrL("lineUp"))) code = SB_LINEUP;
+        if (str::Eq(argument, StrL("lineDown"))) code = SB_LINEDOWN;
+        if (str::Eq(argument, StrL("pageUp"))) code = SB_PAGEUP;
+        if (str::Eq(argument, StrL("pageDown"))) code = SB_PAGEDOWN;
+        if (str::Eq(argument, StrL("top"))) code = SB_TOP;
+        if (str::Eq(argument, StrL("bottom"))) code = SB_BOTTOM;
+        if (str::Eq(argument, StrL("thumb"))) code = SB_THUMBPOSITION;
+        if (code == SB_ENDSCROLL) {
+            out.Append(StrL("ERROR unsupported-scroll\n"));
+            return finish(1);
+        }
+        SendMessageW(s->list, WM_VSCROLL, MAKEWPARAM(code, std::max(0, value)), 0);
+    } else if (str::Eq(action, StrL("key"))) {
+        UINT key = 0;
+        if (str::Eq(argument, StrL("up"))) key = VK_UP;
+        if (str::Eq(argument, StrL("down"))) key = VK_DOWN;
+        if (str::Eq(argument, StrL("home"))) key = VK_HOME;
+        if (str::Eq(argument, StrL("end"))) key = VK_END;
+        if (str::Eq(argument, StrL("pageUp"))) key = VK_PRIOR;
+        if (str::Eq(argument, StrL("pageDown"))) key = VK_NEXT;
+        if (str::Eq(argument, StrL("escape"))) key = VK_ESCAPE;
+        if (key == 0) {
+            out.Append(StrL("ERROR only-nonactivating-navigation-keys-allowed\n"));
+            return finish(1);
+        }
+        SendMessageW(s->hwnd, WM_KEYDOWN, key, 0);
+        if (key == VK_ESCAPE && IsWindow(s->hwnd)) SendMessageW(s->hwnd, WM_KEYUP, key, 0);
+    } else if (str::Eq(action, StrL("tooltip"))) {
+        RECT row{}, viewport{};
+        GetClientRect(s->list, &viewport);
+        if (value < 0 || value >= len(s->visible) || s->visible[value]->heading ||
+            SendMessageW(s->list, LB_GETITEMRECT, value, (LPARAM)&row) == LB_ERR || row.top < 0 ||
+            row.bottom > viewport.bottom) {
+            out.Append(StrL("NOTREADY tooltip-row-not-fully-visible\n"));
+            return finish(2);
+        }
+        SendMessageW(s->list, WM_MOUSEMOVE, 0, MAKELPARAM(s->Px(20), (row.top + row.bottom) / 2));
+        NMTTDISPINFOW notification{};
+        notification.hdr.hwndFrom = s->tooltip;
+        notification.hdr.code = TTN_GETDISPINFOW;
+        SendMessageW(s->hwnd, WM_NOTIFY, 0, (LPARAM)&notification);
+        if (notification.lpszText) {
+            out.Append(fmt("tooltip=%s\n", ToUtf8Temp(WStr(notification.lpszText))));
+        }
+    } else if (!str::Eq(action, StrL("open")) && !str::Eq(action, StrL("state"))) {
+        out.Append(StrL("ERROR unknown-action\n"));
+        return finish(1);
+    }
+    if (!IsWindow(s->hwnd)) {
+        delete s;
+        gTestTabSearchPopup = nullptr;
+        out.Append(StrL("open=0\n"));
+        return finish(0);
+    }
+    TabSearchSyncScroll(s);
+    Rect edit = HwndMapRectToWindow(HwndClientRect(s->edit), s->edit, s->hwnd);
+    Rect searchButton = HwndMapRectToWindow(HwndClientRect(s->searchButton), s->searchButton, s->hwnd);
+    Rect clearButton = HwndMapRectToWindow(HwndClientRect(s->clearButton), s->clearButton, s->hwnd);
+    WCHAR query[513]{};
+    GetWindowTextW(s->edit, query, dimof(query));
+    out.Append(
+        fmt("search=%d,%d,%d,%d edit=%d,%d,%d,%d searchButton=%d,%d,%d,%d clearButton=%d,%d,%d,%d clearVisible=%d "
+            "ime=%d query=%s\n",
+            s->searchRect.x, s->searchRect.y, s->searchRect.dx, s->searchRect.dy, edit.x, edit.y, edit.dx, edit.dy,
+            searchButton.x, searchButton.y, searchButton.dx, searchButton.dy, clearButton.x, clearButton.y,
+            clearButton.dx, clearButton.dy, (GetWindowLongPtrW(s->clearButton, GWL_STYLE) & WS_VISIBLE) ? 1 : 0,
+            s->imeComposing ? 1 : 0, ToUtf8Temp(WStr(query))));
+    SCROLLINFO native{sizeof(native), SIF_ALL};
+    GetScrollInfo(s->list, SB_VERT, &native);
+    SCROLLINFO overlay{sizeof(overlay), SIF_ALL};
+    OverlayScrollbarGetInfo(s->scrollbar, &overlay);
+    Rect panel = HwndWindowRect(s->hwnd);
+    Rect list = HwndClientRect(s->list);
+    Rect bar = HwndWindowRect(s->scrollbar->hwnd);
+    Rect viewport = HwndWindowRect(s->listViewport);
+    SCROLLBARINFO nativeBar{sizeof(nativeBar)};
+    GetScrollBarInfo(s->list, OBJID_VSCROLL, &nativeBar);
+    RECT clip{viewport.x, viewport.y, viewport.Right(), viewport.Bottom()}, intersection;
+    out.Append(
+        fmt("viewport=%d,%d,%d,%d nativeRect=%d,%d,%d,%d nativeIntersection=%d nativeSamples=%d "
+            "nativeIntersections=%d overlayInstances=%d\n",
+            viewport.x, viewport.y, viewport.dx, viewport.dy, nativeBar.rcScrollBar.left, nativeBar.rcScrollBar.top,
+            nativeBar.rcScrollBar.right, nativeBar.rcScrollBar.bottom,
+            IntersectRect(&intersection, &nativeBar.rcScrollBar, &clip) ? 1 : 0, s->nativeSamples,
+            s->nativeIntersections, OverlayScrollbarCountFor(s->list)));
+    out.Append(
+        fmt("open=1 hiddenTest=1 entries=%d filtered=%d top=%d selected=%d overflow=%d wheelRemainder=%d "
+            "scrollSyncs=%d\n",
+            len(s->entries), len(s->visible), (int)SendMessageW(s->list, LB_GETTOPINDEX, 0, 0),
+            (int)SendMessageW(s->list, LB_GETCURSEL, 0, 0), s->overflow ? 1 : 0, s->wheelRemainder, s->scrollSyncs));
+    out.Append(fmt("panel=%d,%d,%d,%d list=%d,%d native=%d,%d,%d,%d nativeBar=%d\n", panel.x, panel.y, panel.dx,
+                   panel.dy, list.dx, list.dy, native.nMin, native.nMax, (int)native.nPage, native.nPos,
+                   (GetWindowLongPtrW(s->list, GWL_STYLE) & WS_VSCROLL) ? 1 : 0));
+    out.Append(fmt("overlay=%d,%d,%d,%d state=%d hitWidth=%d tip=%s\n", overlay.nMin, overlay.nMax, (int)overlay.nPage,
+                   overlay.nPos, (int)s->scrollbar->state, bar.dx,
+                   s->hovered >= 0 ? ToUtf8Temp(s->tipText) : StrL("")));
+    if (auto* owner = FindMainWindowByHwnd(s->owner); owner && owner->tabsCtrl) {
+        owner->tabsCtrl->AppendTestBounds(out);
+    }
+    return finish(0);
+}
+#endif
 
 static void HandleCaptionClick(MainWindow* win, int btnIdx) {
     switch (btnIdx) {
@@ -14673,14 +15439,20 @@ static void HandleCaptionClick(MainWindow* win, int btnIdx) {
                     win->isMenuOpen = true;
                     win->captionBtn[CB_SYSTEM_MENU].pressed = true;
                     RepaintButton(win->hwndFrame, CB_SYSTEM_MENU, win);
+                    HWND owner = win->hwndFrame;
                     ShowTabSearchMenu(win);
+                    if (FindMainWindowByHwnd(owner) != win) {
+                        return;
+                    }
                     win->isMenuOpen = false;
                     win->captionBtn[CB_SYSTEM_MENU].pressed = false;
                     win->captionBtn[CB_SYSTEM_MENU].highlighted = false;
                     RepaintButton(win->hwndFrame, CB_SYSTEM_MENU, win);
                     SetTimer(win->hwndFrame, kDoNotReopenMenuTimerID, kDoNotReopenMenuDelayInMs, nullptr);
                 }
-                HwndSetFocus(win->hwndFrame);
+                if (GetForegroundWindow() == win->hwndFrame) {
+                    HwndSetFocus(win->hwndFrame);
+                }
             } else {
                 OpenSystemMenu(win);
             }
@@ -14729,252 +15501,58 @@ enum class CaptionSysButtonKind {
     Close,
 };
 
-// Segoe Fluent Icons (U+E921, U+E922, U+E923, U+E8BB) outline data extracted once
-// from SegoeIcons.ttf at 2048 em units. Rendered with GDI+ so caption buttons
-// match Win11 rounded style without relying on the system font.
-
-constexpr float kCaptionGlyphEm = 2048.0f;
-
-struct PathBuilder {
-    Gdiplus::GraphicsPath* path = nullptr;
-    float cx = 0;
-    float cy = 0;
-
-    void MoveTo(float x, float y) {
-        ReportIf(!path);
-        path->StartFigure();
-        cx = x;
-        cy = y;
-    }
-
-    void LineTo(float x, float y) {
-        ReportIf(!path);
-        path->AddLine(cx, cy, x, y);
-        cx = x;
-        cy = y;
-    }
-
-    void CurveTo(float x1, float y1, float x2, float y2, float x3, float y3) {
-        ReportIf(!path);
-        path->AddBezier(cx, cy, x1, y1, x2, y2, x3, y3);
-        cx = x3;
-        cy = y3;
-    }
-
-    void ClosePath() {
-        ReportIf(!path);
-        path->CloseFigure();
-    }
-};
-
-static void BuildMinimizePath(Gdiplus::GraphicsPath* path) {
-    PathBuilder b{path};
-    b.MoveTo(102, 1024);
-    b.CurveTo(88, 1024, 74.8333f, 1026.67f, 62.5f, 1032);
-    b.CurveTo(50.1667f, 1037.33f, 39.3333f, 1044.67f, 30, 1054);
-    b.CurveTo(20.6667f, 1063.33f, 13.3333f, 1074.17f, 8, 1086.5f);
-    b.CurveTo(2.66667f, 1098.83f, 0, 1112, 0, 1126);
-    b.CurveTo(0, 1140, 2.66667f, 1153.17f, 8, 1165.5f);
-    b.CurveTo(13.3333f, 1177.83f, 20.6667f, 1188.83f, 30, 1198.5f);
-    b.CurveTo(39.3333f, 1208.17f, 50.1667f, 1215.67f, 62.5f, 1221);
-    b.CurveTo(74.8333f, 1226.33f, 88, 1229, 102, 1229);
-    b.LineTo(1946, 1229);
-    b.CurveTo(1960, 1229, 1973.17f, 1226.33f, 1985.5f, 1221);
-    b.CurveTo(1997.83f, 1215.67f, 2008.67f, 1208.17f, 2018, 1198.5f);
-    b.CurveTo(2027.33f, 1188.83f, 2034.67f, 1177.83f, 2040, 1165.5f);
-    b.CurveTo(2045.33f, 1153.17f, 2048, 1140, 2048, 1126);
-    b.CurveTo(2048, 1112, 2045.33f, 1098.83f, 2040, 1086.5f);
-    b.CurveTo(2034.67f, 1074.17f, 2027.33f, 1063.33f, 2018, 1054);
-    b.CurveTo(2008.67f, 1044.67f, 1997.83f, 1037.33f, 1985.5f, 1032);
-    b.CurveTo(1973.17f, 1026.67f, 1960, 1024, 1946, 1024);
-    b.ClosePath();
+// Geometry follows Chromium 156 windows_icon_painter.cc (BSD; see docs/chromium-caption-LICENSE.txt).
+static void CaptionRoundPath(Gdiplus::GraphicsPath& p, Gdiplus::RectF r, float radius) {
+    float d = std::min(radius * 2, std::min(r.Width, r.Height));
+    p.AddArc(r.X, r.Y, d, d, 180, 90);
+    p.AddArc(r.GetRight() - d, r.Y, d, d, 270, 90);
+    p.AddArc(r.GetRight() - d, r.GetBottom() - d, d, d, 0, 90);
+    p.AddArc(r.X, r.GetBottom() - d, d, d, 90, 90);
+    p.CloseFigure();
 }
 
-static void BuildMaximizePath(Gdiplus::GraphicsPath* path) {
-    PathBuilder b{path};
-    b.MoveTo(302, 0);
-    b.CurveTo(262, 0, 223.667f, 8.16667f, 187, 24.5f);
-    b.CurveTo(150.333f, 40.8333f, 118.167f, 62.8333f, 90.5f, 90.5f);
-    b.CurveTo(62.8333f, 118.167f, 40.8333f, 150.333f, 24.5f, 187);
-    b.CurveTo(8.16667f, 223.667f, 0, 262, 0, 302);
-    b.LineTo(0, 1746);
-    b.CurveTo(0, 1786, 8.16667f, 1824.33f, 24.5f, 1861);
-    b.CurveTo(40.8333f, 1897.67f, 62.8333f, 1929.83f, 90.5f, 1957.5f);
-    b.CurveTo(118.167f, 1985.17f, 150.333f, 2007.17f, 187, 2023.5f);
-    b.CurveTo(223.667f, 2039.83f, 262, 2048, 302, 2048);
-    b.LineTo(1746, 2048);
-    b.CurveTo(1786, 2048, 1824.33f, 2039.83f, 1861, 2023.5f);
-    b.CurveTo(1897.67f, 2007.17f, 1929.83f, 1985.17f, 1957.5f, 1957.5f);
-    b.CurveTo(1985.17f, 1929.83f, 2007.17f, 1897.67f, 2023.5f, 1861);
-    b.CurveTo(2039.83f, 1824.33f, 2048, 1786, 2048, 1746);
-    b.LineTo(2048, 302);
-    b.CurveTo(2048, 262, 2039.83f, 223.667f, 2023.5f, 187);
-    b.CurveTo(2007.17f, 150.333f, 1985.17f, 118.167f, 1957.5f, 90.5f);
-    b.CurveTo(1929.83f, 62.8333f, 1897.67f, 40.8333f, 1861, 24.5f);
-    b.CurveTo(1824.33f, 8.16667f, 1786, 0, 1746, 0);
-    b.ClosePath();
-    b.MoveTo(1741, 205);
-    b.CurveTo(1755, 205, 1768.17f, 207.667f, 1780.5f, 213);
-    b.CurveTo(1792.83f, 218.333f, 1803.67f, 225.667f, 1813, 235);
-    b.CurveTo(1822.33f, 244.333f, 1829.67f, 255.167f, 1835, 267.5f);
-    b.CurveTo(1840.33f, 279.833f, 1843, 293, 1843, 307);
-    b.LineTo(1843, 1741);
-    b.CurveTo(1843, 1755, 1840.33f, 1768.17f, 1835, 1780.5f);
-    b.CurveTo(1829.67f, 1792.83f, 1822.33f, 1803.67f, 1813, 1813);
-    b.CurveTo(1803.67f, 1822.33f, 1792.83f, 1829.67f, 1780.5f, 1835);
-    b.CurveTo(1768.17f, 1840.33f, 1755, 1843, 1741, 1843);
-    b.LineTo(307, 1843);
-    b.CurveTo(293, 1843, 279.833f, 1840.33f, 267.5f, 1835);
-    b.CurveTo(255.167f, 1829.67f, 244.333f, 1822.33f, 235, 1813);
-    b.CurveTo(225.667f, 1803.67f, 218.333f, 1792.83f, 213, 1780.5f);
-    b.CurveTo(207.667f, 1768.17f, 205, 1755, 205, 1741);
-    b.LineTo(205, 307);
-    b.CurveTo(205, 293, 207.667f, 279.833f, 213, 267.5f);
-    b.CurveTo(218.333f, 255.167f, 225.667f, 244.333f, 235, 235);
-    b.CurveTo(244.333f, 225.667f, 255.167f, 218.333f, 267.5f, 213);
-    b.CurveTo(279.833f, 207.667f, 293, 205, 307, 205);
-    b.ClosePath();
-}
-
-static void BuildRestorePath(Gdiplus::GraphicsPath* path) {
-    PathBuilder b{path};
-    b.MoveTo(1843, 1441);
-    b.CurveTo(1843, 1496.33f, 1832, 1548.5f, 1810, 1597.5f);
-    b.CurveTo(1788, 1646.5f, 1758.17f, 1689.17f, 1720.5f, 1725.5f);
-    b.CurveTo(1682.83f, 1761.83f, 1639.17f, 1790.5f, 1589.5f, 1811.5f);
-    b.CurveTo(1539.83f, 1832.5f, 1487.67f, 1843, 1433, 1843);
-    b.LineTo(427, 1843);
-    b.CurveTo(437.667f, 1873.67f, 452.667f, 1901.67f, 472, 1927);
-    b.CurveTo(491.333f, 1952.33f, 513.667f, 1974, 539, 1992);
-    b.CurveTo(564.333f, 2010, 592.167f, 2023.83f, 622.5f, 2033.5f);
-    b.CurveTo(652.833f, 2043.17f, 684.333f, 2048, 717, 2048);
-    b.LineTo(1433, 2048);
-    b.CurveTo(1517.67f, 2048, 1597.33f, 2031.83f, 1672, 1999.5f);
-    b.CurveTo(1746.67f, 1967.17f, 1811.83f, 1923.33f, 1867.5f, 1868);
-    b.CurveTo(1923.17f, 1812.67f, 1967.17f, 1747.67f, 1999.5f, 1673);
-    b.CurveTo(2031.83f, 1598.33f, 2048, 1518.67f, 2048, 1434);
-    b.LineTo(2048, 717);
-    b.CurveTo(2048, 684.333f, 2043.17f, 652.833f, 2033.5f, 622.5f);
-    b.CurveTo(2023.83f, 592.167f, 2010, 564.333f, 1992, 539);
-    b.CurveTo(1974, 513.667f, 1952.33f, 491.333f, 1927, 472);
-    b.CurveTo(1901.67f, 452.667f, 1873.67f, 437.667f, 1843, 427);
-    b.ClosePath();
-    b.MoveTo(302, 0);
-    b.CurveTo(262, 0, 223.667f, 8.16667f, 187, 24.5f);
-    b.CurveTo(150.333f, 40.8333f, 118.167f, 62.8333f, 90.5f, 90.5f);
-    b.CurveTo(62.8333f, 118.167f, 40.8333f, 150.333f, 24.5f, 187);
-    b.CurveTo(8.16667f, 223.667f, 0, 262, 0, 302);
-    b.LineTo(0, 1336);
-    b.CurveTo(0, 1376.67f, 8.16667f, 1415.17f, 24.5f, 1451.5f);
-    b.CurveTo(40.8333f, 1487.83f, 62.8333f, 1519.83f, 90.5f, 1547.5f);
-    b.CurveTo(118.167f, 1575.17f, 150.167f, 1597.17f, 186.5f, 1613.5f);
-    b.CurveTo(222.833f, 1629.83f, 261.333f, 1638, 302, 1638);
-    b.LineTo(1336, 1638);
-    b.CurveTo(1376.67f, 1638, 1415.33f, 1629.83f, 1452, 1613.5f);
-    b.CurveTo(1488.67f, 1597.17f, 1520.67f, 1575.33f, 1548, 1548);
-    b.CurveTo(1575.33f, 1520.67f, 1597.17f, 1488.67f, 1613.5f, 1452);
-    b.CurveTo(1629.83f, 1415.33f, 1638, 1376.67f, 1638, 1336);
-    b.LineTo(1638, 302);
-    b.CurveTo(1638, 261.333f, 1629.83f, 222.833f, 1613.5f, 186.5f);
-    b.CurveTo(1597.17f, 150.167f, 1575.17f, 118.167f, 1547.5f, 90.5f);
-    b.CurveTo(1519.83f, 62.8333f, 1487.83f, 40.8333f, 1451.5f, 24.5f);
-    b.CurveTo(1415.17f, 8.16667f, 1376.67f, 0, 1336, 0);
-    b.ClosePath();
-    b.MoveTo(1331, 205);
-    b.CurveTo(1345, 205, 1358.17f, 207.667f, 1370.5f, 213);
-    b.CurveTo(1382.83f, 218.333f, 1393.83f, 225.667f, 1403.5f, 235);
-    b.CurveTo(1413.17f, 244.333f, 1420.67f, 255.167f, 1426, 267.5f);
-    b.CurveTo(1431.33f, 279.833f, 1434, 293, 1434, 307);
-    b.LineTo(1434, 1331);
-    b.CurveTo(1434, 1345, 1431.33f, 1358.33f, 1426, 1371);
-    b.CurveTo(1420.67f, 1383.67f, 1413.33f, 1394.67f, 1404, 1404);
-    b.CurveTo(1394.67f, 1413.33f, 1383.67f, 1420.67f, 1371, 1426);
-    b.CurveTo(1358.33f, 1431.33f, 1345, 1434, 1331, 1434);
-    b.LineTo(307, 1434);
-    b.CurveTo(293, 1434, 279.833f, 1431.33f, 267.5f, 1426);
-    b.CurveTo(255.167f, 1420.67f, 244.333f, 1413.17f, 235, 1403.5f);
-    b.CurveTo(225.667f, 1393.83f, 218.333f, 1382.83f, 213, 1370.5f);
-    b.CurveTo(207.667f, 1358.17f, 205, 1345, 205, 1331);
-    b.LineTo(205, 307);
-    b.CurveTo(205, 293, 207.667f, 279.833f, 213, 267.5f);
-    b.CurveTo(218.333f, 255.167f, 225.667f, 244.333f, 235, 235);
-    b.CurveTo(244.333f, 225.667f, 255.167f, 218.333f, 267.5f, 213);
-    b.CurveTo(279.833f, 207.667f, 293, 205, 307, 205);
-    b.ClosePath();
-}
-
-static void BuildClosePath(Gdiplus::GraphicsPath* path) {
-    PathBuilder b{path};
-    b.MoveTo(1024, 879);
-    b.LineTo(175, 30);
-    b.CurveTo(155, 10, 131, 0, 103, 0);
-    b.CurveTo(73.6667f, 0, 49.1667f, 9.83333f, 29.5f, 29.5f);
-    b.CurveTo(9.83333f, 49.1667f, 0, 73.6667f, 0, 103);
-    b.CurveTo(0, 131, 10, 155, 30, 175);
-    b.LineTo(879, 1024);
-    b.LineTo(30, 1873);
-    b.CurveTo(10, 1893, 0, 1917.33f, 0, 1946);
-    b.CurveTo(0, 1960, 2.66667f, 1973.33f, 8, 1986);
-    b.CurveTo(13.3333f, 1998.67f, 20.6667f, 2009.5f, 30, 2018.5f);
-    b.CurveTo(39.3333f, 2027.5f, 50.3333f, 2034.67f, 63, 2040);
-    b.CurveTo(75.6667f, 2045.33f, 89, 2048, 103, 2048);
-    b.CurveTo(131, 2048, 155, 2038, 175, 2018);
-    b.LineTo(1024, 1169);
-    b.LineTo(1873, 2018);
-    b.CurveTo(1893, 2038, 1917.33f, 2048, 1946, 2048);
-    b.CurveTo(1960, 2048, 1973.17f, 2045.33f, 1985.5f, 2040);
-    b.CurveTo(1997.83f, 2034.67f, 2008.67f, 2027.33f, 2018, 2018);
-    b.CurveTo(2027.33f, 2008.67f, 2034.67f, 1997.83f, 2040, 1985.5f);
-    b.CurveTo(2045.33f, 1973.17f, 2048, 1960, 2048, 1946);
-    b.CurveTo(2048, 1917.33f, 2038, 1893, 2018, 1873);
-    b.LineTo(1169, 1024);
-    b.LineTo(2018, 175);
-    b.CurveTo(2038, 155, 2048, 131, 2048, 103);
-    b.CurveTo(2048, 89, 2045.33f, 75.6667f, 2040, 63);
-    b.CurveTo(2034.67f, 50.3333f, 2027.5f, 39.3333f, 2018.5f, 30);
-    b.CurveTo(2009.5f, 20.6667f, 1998.67f, 13.3333f, 1986, 8);
-    b.CurveTo(1973.33f, 2.66667f, 1960, 0, 1946, 0);
-    b.CurveTo(1917.33f, 0, 1893, 10, 1873, 30);
-    b.ClosePath();
-}
-
-static void BuildCaptionSysButtonPath(CaptionSysButtonKind kind, Gdiplus::GraphicsPath* path) {
-    switch (kind) {
-        case CaptionSysButtonKind::Minimize:
-            BuildMinimizePath(path);
-            break;
-        case CaptionSysButtonKind::Maximize:
-            BuildMaximizePath(path);
-            break;
-        case CaptionSysButtonKind::Restore:
-            BuildRestorePath(path);
-            break;
-        case CaptionSysButtonKind::Close:
-            BuildClosePath(path);
-            break;
-    }
-}
-
-static void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, Color iconCol, int iconPx) {
-    if (iconPx < 1) {
+static void DrawCaptionSysButtonGlyph(HDC hdc, CaptionSysButtonKind kind, Rect rc, Color iconCol, int iconPx,
+                                      bool whiteClose) {
+    float scale = (float)DpiScale(100) / 100.0f;
+    int stroke = ChromeStyle::StrokePx();
+    int x = rc.x + (rc.dx - iconPx) / 2;
+    int y = rc.y + (rc.dy - iconPx) / 2;
+    Graphics gfx(hdc);
+    gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    Gdiplus::Color color = GdiRgbFromColor(iconCol);
+    if (kind == CaptionSysButtonKind::Minimize) {
+        Pen pen(color, (float)stroke);
+        gfx.DrawLine(&pen, x, y + iconPx / 2, x + iconPx, y + iconPx / 2);
         return;
     }
-    Gdiplus::GraphicsPath path(Gdiplus::FillModeAlternate);
-    BuildCaptionSysButtonPath(kind, &path);
-
-    float scale = (float)iconPx / kCaptionGlyphEm;
-    float ox = (float)rc.x + (((float)rc.dx - (float)iconPx) / 2.0f);
-    float oy = (float)rc.y + (((float)rc.dy + (float)iconPx) / 2.0f);
-
-    Gdiplus::Matrix m;
-    m.Translate(ox, oy);
-    m.Scale(scale, -scale);
-    path.Transform(&m);
-
-    Gdiplus::Graphics gfx(hdc);
     gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::SolidBrush br(Gdiplus::Color(GetRValue(iconCol), GetGValue(iconCol), GetBValue(iconCol)));
-    gfx.FillPath(&br, &path);
+    if (kind == CaptionSysButtonKind::Close) {
+        gfx.SetClip(Gdiplus::Rect(x, y, iconPx, iconPx));
+        Pen pen(color, stroke * (whiteClose ? 1.10f : 1.05f));
+        gfx.DrawLine(&pen, (float)x, (float)y, (float)(x + iconPx), (float)(y + iconPx));
+        gfx.DrawLine(&pen, (float)(x + iconPx), (float)y, (float)x, (float)(y + iconPx));
+        return;
+    }
+    float half = (float)stroke / 2;
+    float radius = std::max(1.0f, floorf(1.5f * scale));
+    Gdiplus::RectF r(x + half, y + half, (float)(iconPx - stroke), (float)(iconPx - stroke));
+    Pen pen(color, (float)stroke);
+    if (kind == CaptionSysButtonKind::Restore) {
+        float sep = (float)std::max(1, (int)lroundf(2 * scale));
+        r.Y += sep;
+        r.Width -= sep;
+        r.Height -= sep;
+        Gdiplus::GraphicsPath front;
+        CaptionRoundPath(front, r, radius);
+        gfx.DrawPath(&pen, &front);
+        Gdiplus::RectF exclude(r.X - half, r.Y - half, r.Width + stroke, r.Height + stroke);
+        gfx.SetClip(exclude, Gdiplus::CombineModeExclude);
+        r.X += sep;
+        r.Y -= sep;
+    }
+    Gdiplus::GraphicsPath path;
+    CaptionRoundPath(path, r, radius);
+    gfx.DrawPath(&pen, &path);
 }
 
 static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
@@ -15014,9 +15592,9 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
         if (isHot || isPushed) {
             Gdiplus::Color bgCol;
             if (isClose) {
-                bgCol = isPushed ? Gdiplus::Color(200, 196, 43, 28) : Gdiplus::Color(255, 196, 43, 28);
+                bgCol = isPushed ? Gdiplus::Color(0x98, 0xE8, 0x11, 0x23) : Gdiplus::Color(255, 0xE8, 0x11, 0x23);
             } else {
-                Color hotBg = isPushed ? AccentColor(bgc, 40) : AccentColor(bgc, 20);
+                Color hotBg = ChromeStyle::Overlay(bgc, ChromeStyle::Text(IsLightColor(bgc)), isPushed ? 0x33 : 0x1A);
                 bgCol = GdiRgbFromColor(hotBg);
             }
             SolidBrush bgBr(bgCol);
@@ -15038,15 +15616,15 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
         }
 
         Color iconCol;
-        if (isInactive) {
-            iconCol = MkRgb(153, 153, 153);
-        } else if (isClose && (isHot || isPushed)) {
+        if (isClose && (isHot || isPushed)) {
             iconCol = kColWhite;
         } else {
-            iconCol = ThemeWindowTextColor();
+            iconCol = ChromeStyle::Text(IsLightColor(bgc));
+            if (isInactive) {
+                iconCol = ChromeStyle::Overlay(bgc, iconCol, ChromeStyle::inactiveAlpha);
+            }
         }
 
-        // Windows 11 style caption glyphs (Segoe Fluent Icons outlines)
         CaptionSysButtonKind kind = CaptionSysButtonKind::Close;
         switch (button) {
             case CB_MINIMIZE:
@@ -15060,7 +15638,7 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
                 break;
         }
         int iconPx = DpiScale(kCaptionGlyphDip);
-        DrawCaptionSysButtonGlyph(hdc, kind, rc, iconCol, iconPx);
+        DrawCaptionSysButtonGlyph(hdc, kind, rc, iconCol, iconPx, isClose && (isHot || isPushed));
     } else if (button == CB_MENU) {
         Color bgc = CaptionBackgroundColor(win);
         SolidBrush bgBrMenu(GdiRgbFromColor(bgc));
@@ -15069,29 +15647,23 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
         if (win->isMenuOpen) {
             stateId = CBS_PUSHED;
         }
-        u8 buttonRGB = 1;
-        if (CBS_PUSHED == stateId) {
-            buttonRGB = 0;
-        } else if (CBS_HOT == stateId) {
-            buttonRGB = 255;
-        }
-
-        if (buttonRGB != 1) {
-            if (GetLightness(ThemeWindowTextColor()) > GetLightness(bgc)) {
-                buttonRGB ^= 0xff;
-            }
-            u8 buttonAlpha = u8((255 - abs((int)GetLightness(bgc) - buttonRGB)) / 2);
-            SolidBrush br(Gdiplus::Color(buttonAlpha, buttonRGB, buttonRGB, buttonRGB));
+        Color c = ChromeStyle::Text(IsLightColor(bgc));
+        if (stateId == CBS_HOT || stateId == CBS_PUSHED) {
+            Color feedback = ChromeStyle::Overlay(bgc, c, stateId == CBS_PUSHED ? 0x33 : 0x1A);
+            SolidBrush br(GdiRgbFromColor(feedback));
             gfx.FillRectangle(&br, rc.x, rc.y, rc.dx, rc.dy);
+        } else if (stateId == kCbsInactive) {
+            c = ChromeStyle::Overlay(bgc, c, ChromeStyle::inactiveAlpha);
         }
-        Color c = ThemeWindowTextColor();
-        u8 r, g, b;
-        UnpackColor(c, r, g, b);
-        float width = floorf((float)rc.dy / 8.0f);
-        Pen p(Gdiplus::Color(r, g, b), width);
-        rc.Inflate(-(int)lroundf((float)rc.dx * 0.2f), -(int)lroundf((float)rc.dy * 0.3f));
+        int size = DpiScale(kCaptionGlyphDip);
+        int stroke = ChromeStyle::StrokePx();
+        int x = rc.x + (rc.dx - size) / 2;
+        int y = rc.y + (rc.dy - size) / 2;
+        Pen p(GdiRgbFromColor(c), (float)stroke);
+        gfx.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
         for (int i = 0; i < 3; i++) {
-            gfx.DrawLine(&p, rc.x, rc.y + (i * rc.dy / 2), rc.x + rc.dx, rc.y + (i * rc.dy / 2));
+            int lineY = y + stroke / 2 + i * (size - stroke) / 2;
+            gfx.DrawLine(&p, x, lineY, x + size, lineY);
         }
     } else if (button == CB_SYSTEM_MENU) {
         Color bgc = CaptionBackgroundColor(win);
@@ -15103,31 +15675,33 @@ static void DrawCaptionButton(MainWindow* win, HDC hdc, ButtonInfo* bi) {
             if (win->captionBtn[CB_SYSTEM_MENU].pressed) {
                 state = CBS_PUSHED;
             }
-            if (state == CBS_HOT || state == CBS_PUSHED) {
+            int pillSize = std::min(DpiScale(ChromeStyle::feedbackSize), rButton.dy - DpiScale(4));
+            Rect feedback = TabSearchFeedbackRect(rButton, pillSize);
+            {
                 Color pillCol;
                 if (IsLightColor(bgc)) {
-                    pillCol = (state == CBS_PUSHED) ? MkRgb(0xBD, 0xC5, 0xCE) : MkRgb(0xD0, 0xD6, 0xDD);
+                    pillCol = ChromeStyle::Overlay(bgc, kColBlack,
+                                                   state == CBS_PUSHED ? 0x33 : (state == CBS_HOT ? 0x1A : 0x0D));
                 } else {
-                    pillCol = (state == CBS_PUSHED) ? MkRgb(0x42, 0x47, 0x4C) : MkRgb(0x35, 0x39, 0x3D);
+                    pillCol = ChromeStyle::Overlay(bgc, kColWhite,
+                                                   state == CBS_PUSHED ? 0x33 : (state == CBS_HOT ? 0x1A : 0x0D));
                 }
-                int pillSize = DpiScale(28);
-                if (pillSize > rButton.dy - DpiScale(4)) {
-                    pillSize = rButton.dy - DpiScale(4);
-                }
-                int pillX = rButton.x + (rButton.dx - pillSize) / 2;
-                int pillY = rButton.y + (rButton.dy - pillSize) / 2;
                 gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
                 SolidBrush pillBr(GdiRgbFromColor(pillCol));
-                gfx.FillEllipse(&pillBr, pillX, pillY, pillSize, pillSize);
+                Gdiplus::GraphicsPath pill;
+                CaptionRoundPath(
+                    pill, Gdiplus::RectF((float)feedback.x, (float)feedback.y, (float)feedback.dx, (float)feedback.dy),
+                    (float)DpiScale(8));
+                gfx.FillPath(&pillBr, &pill);
             }
 
             Color glyphCol;
             if (stateId == kCbsInactive) {
-                glyphCol = IsLightColor(bgc) ? MkRgb(0x5F, 0x63, 0x68) : MkRgb(0x9A, 0xA0, 0xA6);
+                glyphCol = ChromeStyle::Overlay(bgc, ChromeStyle::Text(IsLightColor(bgc)), ChromeStyle::inactiveAlpha);
             } else {
-                glyphCol = IsLightColor(bgc) ? MkRgb(0x1F, 0x1F, 0x1F) : MkRgb(0xF1, 0xF3, 0xF4);
+                glyphCol = ChromeStyle::Text(IsLightColor(bgc));
             }
-            float cx = (float)rButton.x + (float)rButton.dx / 2.0f;
+            float cx = (float)feedback.x + (float)feedback.dx / 2.0f;
             float cy = (float)rButton.y + (float)rButton.dy / 2.0f;
             float halfW = (float)DpiScale(kCaptionGlyphDip) / 2.0f;
             float halfH = halfW / 2.0f;

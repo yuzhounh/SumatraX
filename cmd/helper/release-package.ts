@@ -20,6 +20,11 @@ export async function syncReleasePackage(outDir: string, releaseDir: string, ver
   }
   copyFileSync(join(outDir, staticExe), join(releaseDir, `${packageName}.exe`));
 
+  if (process.env.SUMATRA_SKIP_RELEASE_ARCHIVE === "1") {
+    console.log(`synced release files without creating an archive: ${releaseDir}`);
+    return;
+  }
+
   // Archive only binaries; keep local settings and notes out of the package.
   const archive = resolve(releaseDir, `${packageName}.zip`);
   const stagingArchive = resolve(releaseDir, `${packageName}.tmp.zip`);

@@ -1,5 +1,9 @@
 This is a C++ program for Windows, using mostly win32 windows API functions. It is Windows-only: the macOS and Linux ports (`src/mac/`, `src/linux/`, their GUI backends and their CI) were removed.
 
+## Default SumatraX Windows Upgrade Policy (2026-10-16)
+
+Follow the [shared maintenance rules](<D:/Archives/20260924 Multi-Repo Maintenance/AGENTS.md>) and the [shared Windows update rules and implementation status](<D:/Archives/20260924 Multi-Repo Maintenance/AGENTS.md#default-windows-exe-update-behavior>). Use SumatraX packages, wait for the last instance to exit and keep Explorer open when updating shell components. Preserve settings, session restore, documents, annotations and file associations.
+
 We don't use STL but our own string / helper / container functions implemented in src\base directory
 
 Assume that Visual Studio command-line tools are available in the PATH environment variable (cl.exe, msbuild.exe etc.)
@@ -36,7 +40,7 @@ After making a change to a .cpp, .c or .h file under `src/` (and before running 
 
 After changing a .ts file under `cmd/` or `tests/`, run `bun cmd/format.ts` — it runs prettier over `cmd/**/*.ts` and `tests/**/*.ts` and then clang-formats the C/C++ sources. Use `bun cmd/format.ts -ts` to run only the prettier pass (no Visual Studio / clang-format needed). Prettier settings live in `.prettierrc.json` (`printWidth` 120, `endOfLine` lf) and `.prettierignore` (vendored code, build output, scratch `tmp/` dirs). For other prettier-owned files (.js / .json / .md) run `bunx prettier --write <files>` on the files you touched.
 
-Never commit changes automatically. Always wait for explicit command to commit changes.
+For commit authorization, follow the [global working agreements](<C:/Users/Jing Wang/.codex/AGENTS.md>).
 
 When committing a fix for a GitHub issue, end the commit message's **first line** with `(fixes #<issue-no>)`, e.g. `fix crash on committing an empty zoom value (fixes #5909)`. That is the line GitHub shows everywhere, so the link belongs there, not buried in the body.
 
@@ -44,9 +48,8 @@ When committing work done with AI assistance, append the user prompt(s) that pro
 
 ## SumatraX versioning
 
-- Keep the upstream baseline pinned to the official code actually integrated. Only update it when integrating upstream changes.
-- Define the independent SumatraX revision in `src/Version.h` as `SUMATRAX_REVISION`, starting at 1. Increment it for each formal release, not ordinary edits or rebuilds; never reset it when updating upstream.
-- Display `<upstream> Rev.<revision>` in UI, file properties and installation metadata. Use `<upstream>-r<revision>` for release paths and `v<upstream>-r<revision>` for tags.
+- Follow the derivative-project convention in the [release and versioning rules](<D:/Archives/20260924 Multi-Repo Maintenance/docs/Release and Packaging.md#versioning>).
+- Define the independent SumatraX revision in `src/Version.h` as `SUMATRAX_REVISION`, starting at 1.
 - Keep Windows numeric versions at four words: upstream major/minor/patch/revision for stable baselines, or upstream major/minor/build/revision for prerelease baselines. Generate display and package versions from the same revision.
 
 # Generic coding rules

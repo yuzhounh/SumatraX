@@ -46,6 +46,9 @@ static constexpr u8 kAlphaThick = 170;
 using State = OverlayScrollbar::State;
 
 static bool IsThick(OverlayScrollbar* sb) {
+    if (sb->mode == OverlayScrollbar::Mode::Popup) {
+        return false;
+    }
     if (sb->state == State::Hidden) {
         return false;
     }
@@ -71,6 +74,9 @@ static bool IsActive(OverlayScrollbar* sb) {
 }
 
 static int ScaledWidth(OverlayScrollbar* sb, bool thick) {
+    if (sb->mode == OverlayScrollbar::Mode::Popup) {
+        return DpiScaleByDpi(DpiGetForHwnd(sb->hwndOwner), sb->popupHitDip);
+    }
     if (sb->mode == OverlayScrollbar::Mode::Thick) {
         return sb->thickWidth;
     }
@@ -154,7 +160,7 @@ static UINT ScrollMsgForType(OverlayScrollbar* sb) {
 // being in it is what turns a smart scrollbar thick, so it is always the thick
 // width, whatever width the scrollbar is drawn at right now
 static Rect GetScrollbarScreenRect(OverlayScrollbar* sb) {
-    Rect ownerRc = HwndWindowRect(sb->hwndOwner);
+    Rect ownerRc = HwndWindowRect(sb->hwndViewport ? sb->hwndViewport : sb->hwndOwner);
     int scrollW = ScaledWidth(sb, true);
     if (IsVert(sb)) {
         return {ownerRc.x + ownerRc.dx - scrollW, ownerRc.y, scrollW, ownerRc.dy};
@@ -197,7 +203,7 @@ static void ShowScrollbarHwnd(OverlayScrollbar* sb) {
 
 // Cursor is over the owner canvas, not over another top-level window covering it
 static bool MouseOverOwnerSurface(OverlayScrollbar* sb, Point pt) {
-    Rect ownerRc = HwndWindowRect(sb->hwndOwner);
+    Rect ownerRc = HwndWindowRect(sb->hwndViewport ? sb->hwndViewport : sb->hwndOwner);
     if (!ownerRc.Contains(pt)) {
         return false;
     }
@@ -261,6 +267,9 @@ static void PaintScrollbar(OverlayScrollbar* sb) {
 
     bool thick = IsThick(sb);
     u8 alpha = kAlphaThin;
+    if (sb->mode == OverlayScrollbar::Mode::Popup) {
+        alpha = 255;
+    }
     if (thick) {
         // non-default themes define exact colors, so draw thick scrollbar fully opaque
         alpha = IsCurrentThemeDefault() ? kAlphaThick : 255;
@@ -280,15 +289,25 @@ static void PaintScrollbar(OverlayScrollbar* sb) {
         }
     };
 
-    if (IsThick(sb)) {
-        fillRect(Rect(0, 0, w, h), ThemeTrackColor());
+    if (IsThick(sb) || sb->mode == OverlayScrollbar::Mode::Popup) {
+        fillRect(Rect(0, 0, w, h), sb->mode == OverlayScrollbar::Mode::Popup && sb->popupTrackColor != kColorUnset
+                                       ? sb->popupTrackColor
+                                       : ThemeTrackColor());
     }
 
     Rect thumbRc = GetThumbRect(sb);
     Color thumbCol = sb->mouseOverThumb ? ThemeThumbHoverColor() : ThemeThumbColor();
+    if (sb->mode == OverlayScrollbar::Mode::Popup) {
+        thumbCol = sb->mouseOverThumb ? MkRgb(110, 110, 110) : MkRgb(150, 150, 150);
+        Color configured = sb->isDragging && sb->popupDragColor != kColorUnset ? sb->popupDragColor
+                           : sb->mouseOverThumb                                ? sb->popupHoverColor
+                                                                               : sb->popupThumbColor;
+        if (configured != kColorUnset) thumbCol = configured;
+    }
 
     if (!IsThick(sb)) {
-        int thinW = ScaledWidth(sb, false);
+        int thinW = sb->mode == OverlayScrollbar::Mode::Popup ? DpiScaleByDpi(DpiGetForHwnd(sb->hwndOwner), 6)
+                                                              : ScaledWidth(sb, false);
         if (IsVert(sb)) {
             thumbRc.x = (w - thinW) / 2;
             thumbRc.dx = thinW;
@@ -297,7 +316,19 @@ static void PaintScrollbar(OverlayScrollbar* sb) {
             thumbRc.dy = thinW;
         }
     }
-    fillRect(thumbRc, thumbCol);
+    if (sb->mode == OverlayScrollbar::Mode::Popup) {
+        Gdiplus::Bitmap bitmap(w, h, w * 4, PixelFormat32bppPARGB, (BYTE*)bits);
+        Gdiplus::Graphics gfx(&bitmap);
+        gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(thumbCol), GetGValue(thumbCol), GetBValue(thumbCol)),
+                         (float)std::min(thumbRc.dx, thumbRc.dy));
+        pen.SetStartCap(Gdiplus::LineCapRound);
+        pen.SetEndCap(Gdiplus::LineCapRound);
+        float radius = (float)std::min(thumbRc.dx, thumbRc.dy) / 2;
+        gfx.DrawLine(&pen, thumbRc.x + radius, thumbRc.y + radius, thumbRc.Right() - radius, thumbRc.Bottom() - radius);
+    } else {
+        fillRect(thumbRc, thumbCol);
+    }
 
     if (IsThick(sb)) {
         Gdiplus::Graphics gfx(hdcMem);
@@ -461,12 +492,16 @@ static void SetState(OverlayScrollbar* sb, State newState) {
     }
 
     KillTimer(sb->hwnd, OverlayScrollbar::kTimerAutoHide);
-    if (newState == State::SmartThin) {
+    if (newState == State::SmartThin && sb->mode != OverlayScrollbar::Mode::Popup) {
         SetTimer(sb->hwnd, OverlayScrollbar::kTimerAutoHide, sb->showAfterScrollMs, nullptr);
     }
 }
 
 static void ShowScrollbarWindow(OverlayScrollbar* sb, bool thick) {
+    if (sb->mode == OverlayScrollbar::Mode::Popup) {
+        SetState(sb, State::SmartThin);
+        return;
+    }
     // Don't revert to thin while user is dragging the thumb
     if (sb->isDragging && !thick) {
         return;
@@ -483,7 +518,7 @@ static void HideScrollbarWindow(OverlayScrollbar* sb) {
     if (sb->isDragging) {
         return;
     }
-    if (sb->mode == OverlayScrollbar::Mode::Thick) {
+    if (sb->mode == OverlayScrollbar::Mode::Thick || sb->mode == OverlayScrollbar::Mode::Popup) {
         return; // never hide in Thick mode
     }
     SetState(sb, State::SmartInvisible);
@@ -494,7 +529,7 @@ static void HideScrollbarWindow(OverlayScrollbar* sb) {
 // SmartThin would otherwise let the earlier mouse-stop / first-reveal timer
 // fire and hide the bar mid-scroll.
 static void RestartSmartThinAutoHide(OverlayScrollbar* sb) {
-    if (!sb->hwnd || sb->state != State::SmartThin) {
+    if (!sb->hwnd || sb->state != State::SmartThin || sb->mode == OverlayScrollbar::Mode::Popup) {
         return;
     }
     KillTimer(sb->hwnd, OverlayScrollbar::kTimerAutoHide);
@@ -575,7 +610,7 @@ static void CALLBACK MouseTrackTimerProc(HWND /*hwnd*/, UINT /*msg*/, UINT_PTR /
             if (wasOver) {
                 PaintScrollbar(sb);
             }
-            if (sb->mode != OverlayScrollbar::Mode::Thick) {
+            if (sb->mode == OverlayScrollbar::Mode::Smart) {
                 if (overOwner && mouseMoved) {
                     // Mouse is over owner and moving, but not over the scrollbar - show thin
                     // IsThick() means transitioning from thick to thin
@@ -803,7 +838,7 @@ static LRESULT CALLBACK WndProcOverlayScrollbar(HWND hwnd, UINT msg, WPARAM wp, 
 
         case WM_NCHITTEST: {
             // pass through rightmost 2px of vertical scrollbar for frame resize
-            if (IsVert(sb)) {
+            if (IsVert(sb) && sb->mode != OverlayScrollbar::Mode::Popup) {
                 int x = GET_X_LPARAM(lp);
                 Rect rc = HwndWindowRect(hwnd);
                 if ((rc.x + rc.dx - x) <= 2) {
@@ -970,7 +1005,7 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
         return;
     }
 
-    Rect ownerRc = HwndWindowRect(sb->hwndOwner);
+    Rect ownerRc = HwndWindowRect(sb->hwndViewport ? sb->hwndViewport : sb->hwndOwner);
 
     int scrollW = ScaledWidth(sb, IsThick(sb));
     int x, y, w, h;
@@ -1020,6 +1055,16 @@ void OverlayScrollbarUpdatePos(OverlayScrollbar* sb) {
     }
     SetWindowPos(sb->hwnd, insertAfter, x, y, w, h, swpFlags);
 }
+
+#if IS_DEBUG
+int OverlayScrollbarCountFor(HWND owner) {
+    int count = 0;
+    for (auto* sb : gAllScrollbars) {
+        if (sb->hwndOwner == owner) count++;
+    }
+    return count;
+}
+#endif
 
 // Hide the scrollbar window without stealing activation from other windows.
 // Uses SWP_HIDEWINDOW | SWP_NOACTIVATE instead of ShowWindow(SW_HIDE).

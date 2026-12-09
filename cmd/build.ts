@@ -53,6 +53,7 @@ General options:
   -ninja                  Use Ninja instead of MSBuild
   -msbuild                Use MSBuild (the default)
   SUMATRA_BUILD_JOBS=N     Optional compiler/process concurrency limit
+  SUMATRA_SKIP_RELEASE_ARCHIVE=1  Sync Release files without creating a ZIP
   -32                     Select Win32 (valid only with Windows -rel)`;
 
 class CliError extends Error {}
