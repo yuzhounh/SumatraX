@@ -19,7 +19,7 @@
 
 SumatraX 是基于 SumatraPDF 深度定制的专注、极简型多格式文档阅读器。在保持极速启动与超低资源占用的同时，强化了窗口布局记忆、极简界面交互以及增强的 Markdown 与 LaTeX 数学公式渲染体验。
 
-当前版本为 **SumatraX 3.7.22619 Rev.3**，基于官方预发布版 3.7.22619（2026-10-01，提交 `181dcfa3f8888ea36c66189ac0658dc100603332`）。
+当前版本为 **SumatraX 3.7.22619 Rev.6**，基于官方预发布版 3.7.22619（2026-10-01，提交 `181dcfa3f8888ea36c66189ac0658dc100603332`）。
 
 <p align="center">
   <img src="docs/screenshot.png" width="800" alt="SumatraX main window" />
@@ -39,13 +39,13 @@ SumatraX 是基于 SumatraPDF 深度定制的专注、极简型多格式文档�
 
 ## 快速开始
 
-在 [发布页](https://github.com/yuzhounh/SumatraX/releases/latest) 下载 Windows x64 安装版（`.exe`）或便携版（`.zip`）。便携版解压后即可运行；两种版本都可与官方 SumatraPDF 并行使用。
+在 [发布页](https://github.com/yuzhounh/SumatraX/releases/latest) 下载 Windows x64 安装版（`-install.exe`）、单文件便携版（`.exe`）或便携 ZIP 包（`.zip`）。便携 ZIP 解压后即可运行。各版本都可与官方 SumatraPDF 并行使用。
 
 打开 PDF、EPUB、MOBI 或 Markdown 文件即可阅读。
 
 ## 更多信息
 
-运行 `bun cmd/build.ts -rel` 编译 x64 发布版，并自动同步 `out/rel64`、`out/release-3.7.22619-r3` 和 `out/release-3.7.22619-r3/SumatraX-v3.7.22619-r3-x64` 中的程序及便携 ZIP。发布路径从源码中的官方基线与 SumatraX 修订号生成。单文件版使用静态构建；现有设置文件不被覆盖。
+运行 `bun cmd/build.ts -rel` 编译 x64 发布版，并从 `out/rel64` 生成 `out/release-3.7.22619-r6` 中的安装版、单文件便携版和便携 ZIP。发布路径从源码中的官方基线与 SumatraX 修订号生成。单文件便携版使用静态构建，打包时保留现有设置文件。
 
 - [官方网站](https://www.sumatrapdfreader.org/free-pdf-reader)
 - [使用手册](https://www.sumatrapdfreader.org/manual)
@@ -53,11 +53,11 @@ SumatraX 是基于 SumatraPDF 深度定制的专注、极简型多格式文档�
 
 ## 版本规则
 
-- 界面、文件属性和安装信息使用 `3.7.22619 Rev.3`；Git 标签与发布包使用 `v3.7.22619-r3`。
+- 界面、文件属性和安装信息使用 `3.7.22619 Rev.6`；Git 标签与发布包使用 `v3.7.22619-r6`。
 - 官方基线仅在实际整合相应官方代码后更新。
 - SumatraX 修订号由 `src/Version.h` 中的 `SUMATRAX_REVISION` 统一定义，从 `Rev.1` 开始，每次正式发布递增；普通修改和重复编译不递增。
 - 整合官方新版时修订号继续递增，不归零。
-- Windows 数字版本使用四段：正式基线为“主版本、次版本、补丁号、修订号”，预发布基线为“主版本、次版本、官方构建号、修订号”；当前为 `3.7.22619.3`。完整官方基线始终保留在显示版本中。
+- Windows 数字版本使用四段：正式基线为“主版本、次版本、补丁号、修订号”，预发布基线为“主版本、次版本、官方构建号、修订号”；当前为 `3.7.22619.6`。完整官方基线始终保留在显示版本中。
 
 ## 开源协议
 

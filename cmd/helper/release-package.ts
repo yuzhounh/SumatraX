@@ -19,6 +19,7 @@ export async function syncReleasePackage(outDir: string, releaseDir: string, ver
     copyFileSync(join(outDir, name), join(portableDir, name));
   }
   copyFileSync(join(outDir, staticExe), join(releaseDir, `${packageName}.exe`));
+  copyFileSync(join(outDir, "SumatraX.exe"), join(releaseDir, `${packageName}-install.exe`));
 
   if (process.env.SUMATRA_SKIP_RELEASE_ARCHIVE === "1") {
     console.log(`synced release files without creating an archive: ${releaseDir}`);

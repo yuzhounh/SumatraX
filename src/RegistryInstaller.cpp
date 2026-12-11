@@ -230,7 +230,8 @@ static bool RegisterForOpenWith(HKEY hkey, Str installedExePath) {
         } else if (ExtInList(gImageExts, ext)) {
             iconPath = str::JoinTemp(exePathQuoted, StrL(",-7"));
         } else if (str::EqI(ext, StrL(".pdf"))) {
-            iconPath = str::JoinTemp(exePathQuoted, StrL(",-8"));
+            // Use the same main icon as the taskbar and tabs.
+            iconPath = str::JoinTemp(exePathQuoted, StrL(",0"));
         } else if (str::EqI(ext, StrL(".mobi")) || str::EqI(ext, StrL(".azw")) || str::EqI(ext, StrL(".azw3")) ||
                    str::EqI(ext, StrL(".azw4")) || str::EqI(ext, StrL(".prc"))) {
             iconPath = str::JoinTemp(exePathQuoted, StrL(",-9"));
